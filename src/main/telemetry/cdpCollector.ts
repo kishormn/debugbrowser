@@ -1,10 +1,11 @@
 import type { WebContents } from 'electron';
-import type { TelemetryEvent } from '../../shared/types';
+import type { NetworkBodyResult, TelemetryEvent } from '../../shared/types';
 import {
   OBSERVER_BINDING_NAME,
   OBSERVER_WORLD_NAME,
   PAGE_OBSERVER_SCRIPT
 } from './pageObserver';
+import { type CdpCallFrame, SourceMapResolver } from './sourceMapResolver';
 
 interface PendingRequestMeta {
   url: string;
@@ -18,14 +19,36 @@ interface CdpCollectorOptions {
   webContents: WebContents;
   onEvent: (event: TelemetryEvent) => void;
   onTopFrameNavigate?: (url: string) => void;
+  onResolvedStackTrace?: (
+    rawStackTrace: string,
+    resolvedStackTrace: string,
+    sourceSnippet?: string
+  ) => void;
 }
 
 const PERF_POLL_INTERVAL_MS = 3000;
+const MAX_BODY_CHARS = 512 * 1024;
+
+function normalizeHeaders(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    out[k] = String(v);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 export class CdpCollector {
   private readonly webContents: WebContents;
   private readonly onEvent: (event: TelemetryEvent) => void;
   private readonly onTopFrameNavigate?: (url: string) => void;
+  private readonly onResolvedStackTrace?: (
+    rawStackTrace: string,
+    resolvedStackTrace: string,
+    sourceSnippet?: string
+  ) => void;
+
+  private readonly sourceMapResolver = new SourceMapResolver();
 
   private attached = false;
   private domOverlayEnabled = false;
@@ -39,6 +62,7 @@ export class CdpCollector {
     this.webContents = options.webContents;
     this.onEvent = options.onEvent;
     this.onTopFrameNavigate = options.onTopFrameNavigate;
+    this.onResolvedStackTrace = options.onResolvedStackTrace;
   }
 
   public async attach(): Promise<void> {
@@ -64,7 +88,8 @@ export class CdpCollector {
         dbg.sendCommand('Log.enable'),
         dbg.sendCommand('Network.enable'),
         dbg.sendCommand('Page.enable'),
-        dbg.sendCommand('Performance.enable')
+        dbg.sendCommand('Performance.enable'),
+        dbg.sendCommand('Debugger.enable')
       ]);
 
       await dbg.sendCommand('Runtime.addBinding', {
@@ -111,6 +136,40 @@ export class CdpCollector {
     }
   }
 
+  public async getNetworkResponseBody(requestId: string): Promise<NetworkBodyResult> {
+    if (!this.attached || this.disposed || this.webContents.isDestroyed()) {
+      return {
+        requestId,
+        body: '',
+        base64Encoded: false,
+        error: 'Debugger is not attached to this tab.'
+      };
+    }
+
+    try {
+      const res = (await this.webContents.debugger.sendCommand('Network.getResponseBody', {
+        requestId
+      })) as { body?: string; base64Encoded?: boolean };
+
+      const rawBody = res.body ?? '';
+      const truncated = rawBody.length > MAX_BODY_CHARS;
+      const body = truncated ? rawBody.slice(0, MAX_BODY_CHARS) : rawBody;
+      return {
+        requestId,
+        body,
+        base64Encoded: Boolean(res.base64Encoded),
+        truncated
+      };
+    } catch (err) {
+      return {
+        requestId,
+        body: '',
+        base64Encoded: false,
+        error: err instanceof Error ? err.message : 'Response body unavailable (evicted or failed request).'
+      };
+    }
+  }
+
   public async highlightElement(selector: string): Promise<boolean> {
     if (!this.attached || this.disposed || this.webContents.isDestroyed() || !selector) {
       return false;
@@ -125,7 +184,6 @@ export class CdpCollector {
         this.domOverlayEnabled = true;
       }
 
-      // Scroll element into view first without mutating page globals
       await dbg.sendCommand('Runtime.evaluate', {
         expression: `(() => {
           const el = document.querySelector(${JSON.stringify(selector)});
@@ -196,6 +254,7 @@ export class CdpCollector {
       this.highlightClearTimer = null;
     }
     this.pendingRequests.clear();
+    this.sourceMapResolver.clear();
 
     if (!this.webContents.isDestroyed()) {
       const dbg = this.webContents.debugger;
@@ -245,6 +304,19 @@ export class CdpCollector {
     this.attached = false;
   };
 
+  private resolveStackAsync(callFrames: CdpCallFrame[] | undefined, rawStackTrace: string | undefined): void {
+    if (!callFrames || !rawStackTrace || !this.onResolvedStackTrace) return;
+    void this.sourceMapResolver.resolveCallFrames(callFrames).then((resolved) => {
+      if (resolved && !this.disposed) {
+        this.onResolvedStackTrace?.(
+          rawStackTrace,
+          resolved.resolvedStackTrace,
+          resolved.sourceSnippet
+        );
+      }
+    });
+  }
+
   private handleCdpMessage = (
     _event: Electron.Event,
     method: string,
@@ -254,6 +326,13 @@ export class CdpCollector {
     const now = Date.now();
 
     switch (method) {
+      case 'Debugger.scriptParsed': {
+        if (typeof params.url === 'string' && typeof params.sourceMapURL === 'string' && params.sourceMapURL) {
+          this.sourceMapResolver.registerScript(params.url, params.sourceMapURL);
+        }
+        break;
+      }
+
       case 'Page.frameNavigated': {
         const frame = params.frame;
         if (frame && !frame.parentId && typeof frame.url === 'string') {
@@ -288,6 +367,7 @@ export class CdpCollector {
         const isUnhandledRejection =
           typeof details.text === 'string' &&
           details.text.toLowerCase().includes('in promise');
+        const callFrames = details.stackTrace?.callFrames as CdpCallFrame[] | undefined;
         const stackTrace = this.formatStackTrace(details.stackTrace, exceptionObj?.description);
 
         this.onEvent({
@@ -299,6 +379,8 @@ export class CdpCollector {
           lineNumber: typeof details.lineNumber === 'number' ? details.lineNumber + 1 : undefined,
           isUnhandledRejection
         });
+
+        this.resolveStackAsync(callFrames, stackTrace);
         break;
       }
 
@@ -309,7 +391,13 @@ export class CdpCollector {
         const text = args.map((arg: any) => this.formatRemoteObject(arg)).join(' ').trim();
         if (!text) break;
 
-        const topFrame = params.stackTrace?.callFrames?.[0];
+        const callFrames = params.stackTrace?.callFrames as CdpCallFrame[] | undefined;
+        const topFrame = callFrames?.[0];
+        const stackTrace =
+          level === 'error' || level === 'warning'
+            ? this.formatStackTrace(params.stackTrace)
+            : undefined;
+
         this.onEvent({
           type: 'console_message',
           timestamp: now,
@@ -318,11 +406,12 @@ export class CdpCollector {
           url: topFrame?.url,
           lineNumber:
             typeof topFrame?.lineNumber === 'number' ? topFrame.lineNumber + 1 : undefined,
-          stackTrace:
-            level === 'error' || level === 'warning'
-              ? this.formatStackTrace(params.stackTrace)
-              : undefined
+          stackTrace
         });
+
+        if (level === 'error') {
+          this.resolveStackAsync(callFrames, stackTrace);
+        }
         break;
       }
 
@@ -366,7 +455,9 @@ export class CdpCollector {
           url,
           method: methodStr,
           resourceType,
-          pageUrl: this.currentPageUrl
+          pageUrl: this.currentPageUrl,
+          requestHeaders: normalizeHeaders(req.headers),
+          postData: typeof req.postData === 'string' ? req.postData : undefined
         });
         break;
       }
@@ -383,7 +474,8 @@ export class CdpCollector {
         const timing = resp.timing;
         let ttfbMs: number | undefined;
         if (timing && typeof timing.receiveHeadersEnd === 'number' && timing.receiveHeadersEnd > 0) {
-          const sendStart = typeof timing.sendStart === 'number' && timing.sendStart > 0 ? timing.sendStart : 0;
+          const sendStart =
+            typeof timing.sendStart === 'number' && timing.sendStart > 0 ? timing.sendStart : 0;
           ttfbMs = Math.max(0, timing.receiveHeadersEnd - sendStart);
         } else if (pending) {
           ttfbMs = Math.max(0, now - pending.startWallMs);
@@ -399,6 +491,7 @@ export class CdpCollector {
           status: Number(resp.status ?? 0),
           statusText: String(resp.statusText ?? ''),
           mimeType: resp.mimeType,
+          responseHeaders: normalizeHeaders(resp.headers),
           ttfbMs,
           pageUrl: this.currentPageUrl
         });
@@ -491,7 +584,9 @@ export class CdpCollector {
         .slice(0, 10)
         .map((f: any) => {
           const fn = f.functionName || '(anonymous)';
-          const loc = f.url ? `${f.url}:${(f.lineNumber ?? 0) + 1}:${(f.columnNumber ?? 0) + 1}` : 'native';
+          const loc = f.url
+            ? `${f.url}:${(f.lineNumber ?? 0) + 1}:${(f.columnNumber ?? 0) + 1}`
+            : 'native';
           return `    at ${fn} (${loc})`;
         })
         .join('\n');

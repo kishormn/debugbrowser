@@ -2,6 +2,8 @@ import { app, BaseWindow, Menu, WebContentsView } from 'electron';
 import path from 'path';
 import { IPC_CHANNELS } from '../shared/channels';
 import { registerIpcHandlers } from './ipcHandlers';
+import { BaselineStore } from './persistence/baselineStore';
+import { SettingsStore } from './persistence/settingsStore';
 import { PlaygroundServer } from './playgroundServer';
 import { TabManager } from './tabManager';
 
@@ -61,6 +63,14 @@ async function createMainWindow(): Promise<void> {
   playgroundServer = new PlaygroundServer();
   const playgroundUrl = await playgroundServer.start();
 
+  const userDataDir = app.getPath('userData');
+  const settingsStore = new SettingsStore(
+    isSmokeTest ? null : path.join(userDataDir, 'debugbrowser-settings.json')
+  );
+  const baselineStore = new BaselineStore(
+    isSmokeTest ? null : path.join(userDataDir, 'debugbrowser-baselines.json')
+  );
+
   mainWindow = new BaseWindow({
     width: 1440,
     height: 900,
@@ -95,7 +105,7 @@ async function createMainWindow(): Promise<void> {
   syncShellBounds();
   mainWindow.on('resize', syncShellBounds);
 
-  tabManager = new TabManager(mainWindow, shellView, playgroundUrl);
+  tabManager = new TabManager(mainWindow, shellView, playgroundUrl, settingsStore, baselineStore);
   registerIpcHandlers(tabManager);
   createAppMenu(shellView);
 
@@ -110,7 +120,7 @@ async function createMainWindow(): Promise<void> {
   const initialTab = await tabManager.createTab(initialUrl);
 
   if (isSmokeTest) {
-    setTimeout(() => {
+    setTimeout(async () => {
       const snap = tabManager?.getTabTelemetry(initialTab.id);
       if (!snap) {
         console.error('[SMOKE] Missing telemetry snapshot');
@@ -118,6 +128,16 @@ async function createMainWindow(): Promise<void> {
         return;
       }
       const ruleIds = Array.from(new Set(snap.anomalies.map((a) => a.ruleId))).sort();
+      const resolvedStacks = snap.anomalies
+        .filter((a) => Boolean(a.evidence.resolvedStackTrace))
+        .map((a) => a.evidence.resolvedStackTrace);
+
+      // Verify live CDP Network.getResponseBody on /api/error-500
+      const err500Req = snap.networkEntries.find((n) => n.url.includes('/api/error-500'));
+      const err500Body = err500Req
+        ? await tabManager?.getNetworkBody(initialTab.id, err500Req.requestId)
+        : null;
+
       console.log(
         JSON.stringify(
           {
@@ -128,14 +148,17 @@ async function createMainWindow(): Promise<void> {
             anomalyCount: snap.anomalies.length,
             consoleCount: snap.consoleEntries.length,
             networkCount: snap.networkEntries.length,
-            detectedRules: ruleIds
+            detectedRules: ruleIds,
+            sourceMapResolvedCount: resolvedStacks.length,
+            sampleResolvedStack: resolvedStacks[0] ?? null,
+            responseBodyCaptured: Boolean(err500Body?.body?.includes('database pool exhausted'))
           },
           null,
           2
         )
       );
-      app.exit(snap.anomalies.length >= 4 ? 0 : 1);
-    }, 3800);
+      app.exit(snap.anomalies.length >= 4 && resolvedStacks.length >= 1 ? 0 : 1);
+    }, 4200);
   }
 
   mainWindow.on('closed', () => {

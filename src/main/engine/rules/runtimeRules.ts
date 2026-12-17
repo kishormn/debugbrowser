@@ -54,6 +54,8 @@ export function evaluateRuntimeEvent(event: TelemetryEvent): AnomalyDraft | null
       evidence: {
         errorText: cleanMsg,
         stackTrace: event.stackTrace,
+        resolvedStackTrace: event.resolvedStackTrace,
+        sourceSnippet: event.sourceSnippet,
         url: event.url,
         sourceLocation: sourceLoc
       }
@@ -80,6 +82,7 @@ export function evaluateRuntimeEvent(event: TelemetryEvent): AnomalyDraft | null
       evidence: {
         errorText: cleanText,
         stackTrace: event.stackTrace,
+        resolvedStackTrace: event.resolvedStackTrace,
         url: event.url,
         sourceLocation: sourceLoc
       }

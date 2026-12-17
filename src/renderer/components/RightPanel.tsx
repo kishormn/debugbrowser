@@ -4,31 +4,42 @@ import {
   Download,
   Network,
   ShieldAlert,
+  Sliders,
   Terminal,
   Trash2,
   Wrench
 } from 'lucide-react';
 import type {
   AnomalySeverity,
+  DebugBrowserSettings,
+  NetworkBodyResult,
   RectBounds,
   RightPanelTab,
+  RuleThresholds,
   TabTelemetrySnapshot
 } from '../../shared/types';
 import { AnomaliesView } from './AnomaliesView';
 import { ConsoleView } from './ConsoleView';
 import { NetworkView } from './NetworkView';
+import { SettingsView } from './SettingsView';
 import { VitalsView } from './VitalsView';
 
 interface RightPanelProps {
   width: number;
   activePanelTab: RightPanelTab;
   telemetry: TabTelemetrySnapshot | null;
+  settings: DebugBrowserSettings | null;
   onSelectPanelTab: (tab: RightPanelTab) => void;
   onHighlightElement: (selector: string) => void;
   onDismissAnomaly: (anomalyId: string) => void;
-  onToggleMuteRule: (ruleId: string) => void;
+  onToggleMuteRule: (ruleId: string, scope?: 'domain' | 'global') => void;
   onClearTelemetry: () => void;
-  onExportReport: (format: 'markdown' | 'json') => void;
+  onFetchNetworkBody: (requestId: string) => Promise<NetworkBodyResult>;
+  onExportReport: (format: 'markdown' | 'json' | 'har') => void;
+  onUpdateThresholds: (patch: Partial<RuleThresholds>) => Promise<void>;
+  onResetSettings: () => Promise<void>;
+  onRemoveMutedRule: (ruleId: string, domain?: string) => Promise<void>;
+  onResetRouteBaseline: (routeKey: string) => void;
   onDevToolsBoundsChange: (bounds: RectBounds) => void;
 }
 
@@ -37,6 +48,7 @@ const PANEL_TABS: Array<{ id: RightPanelTab; label: string; icon: React.ReactNod
   { id: 'console', label: 'Console', icon: <Terminal className="w-3.5 h-3.5" /> },
   { id: 'network', label: 'Network', icon: <Network className="w-3.5 h-3.5" /> },
   { id: 'vitals', label: 'Vitals', icon: <Activity className="w-3.5 h-3.5" /> },
+  { id: 'settings', label: 'Rules', icon: <Sliders className="w-3.5 h-3.5" /> },
   { id: 'devtools', label: 'DevTools', icon: <Wrench className="w-3.5 h-3.5" /> }
 ];
 
@@ -44,12 +56,18 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   width,
   activePanelTab,
   telemetry,
+  settings,
   onSelectPanelTab,
   onHighlightElement,
   onDismissAnomaly,
   onToggleMuteRule,
   onClearTelemetry,
+  onFetchNetworkBody,
   onExportReport,
+  onUpdateThresholds,
+  onResetSettings,
+  onRemoveMutedRule,
+  onResetRouteBaseline,
   onDevToolsBoundsChange
 }) => {
   const [severityFilter, setSeverityFilter] = useState<AnomalySeverity | 'all'>('all');
@@ -154,7 +172,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <button
             type="button"
             onClick={() => setExportMenuOpen((v) => !v)}
-            title="Export diagnostic report"
+            title="Export diagnostic report or HAR archive"
             aria-label="Export diagnostic report"
             className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200"
           >
@@ -162,7 +180,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           </button>
 
           {exportMenuOpen && (
-            <div className="absolute right-0 top-8 z-30 w-40 rounded-lg bg-[#131c2e] border border-slate-700 shadow-xl py-1 text-xs">
+            <div className="absolute right-0 top-8 z-30 w-44 rounded-lg bg-[#131c2e] border border-slate-700 shadow-xl py-1 text-xs">
               <button
                 type="button"
                 onClick={() => {
@@ -172,6 +190,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 className="w-full text-left px-3 py-1.5 hover:bg-slate-800 text-slate-200"
               >
                 Export Markdown (.md)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  onExportReport('har');
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-800 text-slate-200"
+              >
+                Export Network HAR (.har)
               </button>
               <button
                 type="button"
@@ -218,7 +246,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               tabIndex={selected ? 0 : -1}
               onClick={() => onSelectPanelTab(tab.id)}
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              className="diag-tab flex items-center gap-1.5 px-3 h-9 text-xs font-medium text-slate-400 hover:text-slate-200 whitespace-nowrap transition-colors"
+              className="diag-tab flex items-center gap-1.5 px-2.5 h-9 text-xs font-medium text-slate-400 hover:text-slate-200 whitespace-nowrap transition-colors"
             >
               {tab.icon}
               <span>{tab.label}</span>
@@ -247,6 +275,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         {activePanelTab === 'anomalies' && (
           <AnomaliesView
             anomalies={telemetry?.anomalies ?? []}
+            domain={telemetry?.domain ?? ''}
             mutedRules={telemetry?.mutedRules ?? []}
             severityFilter={severityFilter}
             onHighlightElement={onHighlightElement}
@@ -260,11 +289,29 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         )}
 
         {activePanelTab === 'network' && (
-          <NetworkView entries={telemetry?.networkEntries ?? []} />
+          <NetworkView
+            entries={telemetry?.networkEntries ?? []}
+            onFetchBody={onFetchNetworkBody}
+            onExportHar={() => onExportReport('har')}
+          />
         )}
 
         {activePanelTab === 'vitals' && telemetry && (
-          <VitalsView vitals={telemetry.vitals} onHighlightElement={onHighlightElement} />
+          <VitalsView
+            vitals={telemetry.vitals}
+            baselineComparison={telemetry.baselineComparison}
+            onHighlightElement={onHighlightElement}
+            onResetBaseline={onResetRouteBaseline}
+          />
+        )}
+
+        {activePanelTab === 'settings' && (
+          <SettingsView
+            settings={settings}
+            onUpdateThresholds={onUpdateThresholds}
+            onResetSettings={onResetSettings}
+            onRemoveMutedRule={onRemoveMutedRule}
+          />
         )}
 
         {activePanelTab === 'devtools' && (

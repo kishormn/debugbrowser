@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   Crosshair,
   EyeOff,
@@ -18,11 +19,12 @@ import type { Anomaly, AnomalyCategory, AnomalySeverity } from '../../shared/typ
 
 interface AnomaliesViewProps {
   anomalies: Anomaly[];
+  domain: string;
   mutedRules: string[];
   severityFilter: AnomalySeverity | 'all';
   onHighlightElement: (selector: string) => void;
   onDismissAnomaly: (anomalyId: string) => void;
-  onToggleMuteRule: (ruleId: string) => void;
+  onToggleMuteRule: (ruleId: string, scope?: 'domain' | 'global') => void;
 }
 
 const CATEGORIES: Array<{ id: AnomalyCategory | 'all'; label: string }> = [
@@ -30,6 +32,7 @@ const CATEGORIES: Array<{ id: AnomalyCategory | 'all'; label: string }> = [
   { id: 'runtime', label: 'Runtime' },
   { id: 'network', label: 'Network' },
   { id: 'performance', label: 'Perf' },
+  { id: 'regression', label: 'Regress' },
   { id: 'security', label: 'Security' },
   { id: 'assets', label: 'Assets' },
   { id: 'accessibility', label: 'A11y' }
@@ -81,6 +84,7 @@ function SeverityIcon({ severity }: { severity: AnomalySeverity }) {
 
 export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
   anomalies,
+  domain,
   mutedRules,
   severityFilter,
   onHighlightElement,
@@ -90,6 +94,7 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
   const [category, setCategory] = useState<AnomalyCategory | 'all'>('all');
   const [search, setSearch] = useState('');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [showRawStack, setShowRawStack] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const mutedSet = useMemo(() => new Set(mutedRules), [mutedRules]);
@@ -106,7 +111,8 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
         a.description.toLowerCase().includes(query) ||
         a.ruleId.toLowerCase().includes(query) ||
         (a.evidence.url ?? '').toLowerCase().includes(query) ||
-        (a.evidence.selector ?? '').toLowerCase().includes(query)
+        (a.evidence.selector ?? '').toLowerCase().includes(query) ||
+        (a.evidence.resolvedStackTrace ?? '').toLowerCase().includes(query)
       );
     });
   }, [anomalies, mutedSet, severityFilter, category, search]);
@@ -116,6 +122,7 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
   };
 
   const handleCopy = (anomaly: Anomaly) => {
+    const stack = anomaly.evidence.resolvedStackTrace || anomaly.evidence.stackTrace;
     const text = [
       `[${anomaly.severity.toUpperCase()}] ${anomaly.title}`,
       `Rule: ${anomaly.ruleId} (${anomaly.category})`,
@@ -124,7 +131,7 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
       `Suggested Fix: ${anomaly.suggestedFix}`,
       anomaly.evidence.url ? `URL: ${anomaly.evidence.url}` : '',
       anomaly.evidence.selector ? `Selector: ${anomaly.evidence.selector}` : '',
-      anomaly.evidence.stackTrace ? `\nStack Trace:\n${anomaly.evidence.stackTrace}` : ''
+      stack ? `\nStack Trace:\n${stack}` : ''
     ]
       .filter(Boolean)
       .join('\n');
@@ -143,7 +150,7 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter anomalies by message, URL, rule, selector…"
+            placeholder="Filter anomalies by message, URL, rule, source map…"
             className="w-full h-7 pl-8 pr-2.5 rounded-md bg-[#090d16] border border-slate-800 focus:border-sky-500/70 focus:outline-none text-xs text-slate-200 placeholder:text-slate-500 select-text"
           />
         </div>
@@ -170,13 +177,13 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
 
         {mutedRules.length > 0 && (
           <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-400">
-            <span>Muted rules:</span>
+            <span>Muted{domain ? ` on ${domain}` : ''}:</span>
             {mutedRules.map((rule) => (
               <button
                 key={rule}
                 type="button"
-                onClick={() => onToggleMuteRule(rule)}
-                title="Click to unmute rule"
+                onClick={() => onToggleMuteRule(rule, 'domain')}
+                title="Click to unmute rule (or manage in Settings)"
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
                 <span>{rule}</span>
@@ -194,13 +201,16 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
             <CheckCircle2 className="w-9 h-9 text-emerald-400/80 mb-2.5" />
             <p className="text-sm font-medium text-slate-200">No anomalies detected</p>
             <p className="text-xs text-slate-400 mt-1 max-w-[280px]">
-              DebugBrowser is actively monitoring Runtime, Network, Core Web Vitals, Security, and Accessibility via CDP.
+              DebugBrowser is actively monitoring Runtime, Network, Core Web Vitals, Regressions, Security, and Accessibility via CDP.
             </p>
           </div>
         ) : (
           filtered.map((anomaly) => {
             const isExpanded = Boolean(expandedIds[anomaly.id]);
             const correlated = anomaly.evidence.correlatedSignals ?? [];
+            const hasSourceMap = Boolean(anomaly.evidence.resolvedStackTrace);
+            const showingRaw = Boolean(showRawStack[anomaly.id]);
+
             return (
               <article
                 key={anomaly.id}
@@ -246,6 +256,12 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-violet-500/20 text-violet-300 text-[10px] font-medium">
                             <Link2 className="w-2.5 h-2.5" />
                             Correlated ({correlated.length})
+                          </span>
+                        )}
+                        {hasSourceMap && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-medium">
+                            <Code2 className="w-2.5 h-2.5" />
+                            Source Map
                           </span>
                         )}
                       </div>
@@ -313,7 +329,22 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
                       </div>
                     )}
 
-                    {/* Evidence Metadata */}
+                    {/* Original Source Code Preview from Source Map */}
+                    {anomaly.evidence.sourceSnippet && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
+                          <span className="inline-flex items-center gap-1">
+                            <Code2 className="w-3 h-3" />
+                            Original Source (Source Map v3)
+                          </span>
+                        </div>
+                        <pre className="p-2 rounded bg-[#070b12] border border-emerald-500/30 text-[10px] text-emerald-200/95 overflow-x-auto scroller">
+                          {anomaly.evidence.sourceSnippet}
+                        </pre>
+                      </div>
+                    )}
+
+                    {/* Evidence Metadata & Stack Trace */}
                     <div className="space-y-1 text-[11px] font-mono text-slate-400">
                       {anomaly.evidence.url && (
                         <div className="truncate" title={anomaly.evidence.url}>
@@ -333,10 +364,33 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
                           <span className="text-slate-300">{anomaly.evidence.sourceLocation}</span>
                         </div>
                       )}
-                      {anomaly.evidence.stackTrace && (
-                        <pre className="mt-1.5 p-2 rounded bg-[#070b12] border border-slate-800 text-[10px] text-rose-200/90 overflow-x-auto max-h-36 scroller">
-                          {anomaly.evidence.stackTrace}
-                        </pre>
+                      {(anomaly.evidence.resolvedStackTrace || anomaly.evidence.stackTrace) && (
+                        <div className="mt-1.5">
+                          {hasSourceMap && (
+                            <div className="flex items-center justify-between mb-1 font-sans">
+                              <span className="text-[10px] text-slate-400">
+                                {showingRaw ? 'Minified Stack Trace' : 'Resolved Stack Trace'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShowRawStack((prev) => ({
+                                    ...prev,
+                                    [anomaly.id]: !prev[anomaly.id]
+                                  }))
+                                }
+                                className="text-[10px] text-sky-400 hover:underline select-none"
+                              >
+                                {showingRaw ? 'Show Resolved' : 'Show Raw'}
+                              </button>
+                            </div>
+                          )}
+                          <pre className="p-2 rounded bg-[#070b12] border border-slate-800 text-[10px] text-rose-200/90 overflow-x-auto max-h-36 scroller">
+                            {hasSourceMap && !showingRaw
+                              ? anomaly.evidence.resolvedStackTrace
+                              : anomaly.evidence.stackTrace}
+                          </pre>
+                        </div>
                       )}
                     </div>
 
@@ -349,7 +403,7 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[11px] font-medium"
                         >
                           <Crosshair className="w-3 h-3" />
-                          Highlight on Page
+                          Highlight
                         </button>
                       )}
                       <button
@@ -362,12 +416,12 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onToggleMuteRule(anomaly.ruleId)}
-                        title={`Mute rule ${anomaly.ruleId}`}
+                        onClick={() => onToggleMuteRule(anomaly.ruleId, domain ? 'domain' : 'global')}
+                        title={`Persistently mute ${anomaly.ruleId}${domain ? ` on ${domain}` : ''}`}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800/70 hover:bg-slate-700 text-slate-400 hover:text-slate-200 text-[11px]"
                       >
                         <EyeOff className="w-3 h-3" />
-                        Mute Rule
+                        {domain ? `Mute on ${domain}` : 'Mute Rule'}
                       </button>
                       <button
                         type="button"

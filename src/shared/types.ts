@@ -6,14 +6,89 @@ export type AnomalyCategory =
   | 'performance'
   | 'security'
   | 'assets'
-  | 'accessibility';
+  | 'accessibility'
+  | 'regression';
 
 export type RightPanelTab =
   | 'anomalies'
   | 'console'
   | 'network'
   | 'vitals'
+  | 'settings'
   | 'devtools';
+
+export interface RuleThresholds {
+  slowRequestMs: number;
+  slowTtfbMs: number;
+  largePayloadKb: number;
+  duplicateBurstCount: number;
+  clsWarn: number;
+  lcpWarnMs: number;
+  longTaskWarnMs: number;
+  domBloatWarn: number;
+  heapGrowthDeltaMb: number;
+  regressionLatencyPct: number;
+  regressionBundlePct: number;
+  regressionDomPct: number;
+}
+
+export const DEFAULT_RULE_THRESHOLDS: RuleThresholds = {
+  slowRequestMs: 1500,
+  slowTtfbMs: 800,
+  largePayloadKb: 1024,
+  duplicateBurstCount: 3,
+  clsWarn: 0.1,
+  lcpWarnMs: 2500,
+  longTaskWarnMs: 100,
+  domBloatWarn: 1500,
+  heapGrowthDeltaMb: 15,
+  regressionLatencyPct: 40,
+  regressionBundlePct: 25,
+  regressionDomPct: 30
+};
+
+export interface DebugBrowserSettings {
+  thresholds: RuleThresholds;
+  globalMutedRules: string[];
+  mutedRulesByDomain: Record<string, string[]>;
+}
+
+export interface RouteBaseline {
+  routeKey: string;
+  visitCount: number;
+  lastVisitedAt: number;
+  avgRequestLatencyMs: number;
+  totalTransferBytes: number;
+  domNodeCount: number;
+  lcpMs: number | null;
+}
+
+export interface BaselineComparison {
+  routeKey: string;
+  visitCount: number;
+  baseline: RouteBaseline;
+  current: {
+    avgRequestLatencyMs: number;
+    totalTransferBytes: number;
+    domNodeCount: number | null;
+    lcpMs: number | null;
+  };
+  deltas: {
+    latencyPct: number | null;
+    bundlePct: number | null;
+    domPct: number | null;
+    lcpPct: number | null;
+  };
+}
+
+export interface ResolvedSourceFrame {
+  rawFrame: string;
+  originalSource: string;
+  originalLine: number;
+  originalColumn: number;
+  originalName?: string;
+  snippet?: string;
+}
 
 export interface AnomalyEvidence {
   url?: string;
@@ -23,6 +98,8 @@ export interface AnomalyEvidence {
   ttfbMs?: number;
   transferSizeBytes?: number;
   stackTrace?: string;
+  resolvedStackTrace?: string;
+  sourceSnippet?: string;
   selector?: string;
   metricValue?: number;
   metricUnit?: string;
@@ -58,6 +135,7 @@ export interface ConsoleEntry {
   url?: string;
   lineNumber?: number;
   stackTrace?: string;
+  resolvedStackTrace?: string;
   anomalyId?: string;
 }
 
@@ -73,6 +151,9 @@ export interface NetworkEntry {
   blockedReason?: string;
   corsError?: string;
   mimeType?: string;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  postData?: string;
   startTime: number;
   responseTime?: number;
   endTime?: number;
@@ -81,6 +162,14 @@ export interface NetworkEntry {
   encodedDataLength?: number;
   mixedContent?: boolean;
   anomalyIds: string[];
+}
+
+export interface NetworkBodyResult {
+  requestId: string;
+  body: string;
+  base64Encoded: boolean;
+  truncated?: boolean;
+  error?: string;
 }
 
 export interface LongTaskRecord {
@@ -126,12 +215,14 @@ export interface TabInfo {
 export interface TabTelemetrySnapshot {
   tabId: string;
   url: string;
+  domain: string;
   anomalies: Anomaly[];
   consoleEntries: ConsoleEntry[];
   networkEntries: NetworkEntry[];
   vitals: VitalSnapshot;
   health: HealthSummary;
   mutedRules: string[];
+  baselineComparison: BaselineComparison | null;
 }
 
 export interface RectBounds {
@@ -155,6 +246,8 @@ export type TelemetryEvent =
       timestamp: number;
       message: string;
       stackTrace?: string;
+      resolvedStackTrace?: string;
+      sourceSnippet?: string;
       url?: string;
       lineNumber?: number;
       isUnhandledRejection?: boolean;
@@ -167,6 +260,7 @@ export type TelemetryEvent =
       url?: string;
       lineNumber?: number;
       stackTrace?: string;
+      resolvedStackTrace?: string;
     }
   | {
       type: 'browser_log';
@@ -186,6 +280,8 @@ export type TelemetryEvent =
       method: string;
       resourceType: string;
       pageUrl: string;
+      requestHeaders?: Record<string, string>;
+      postData?: string;
     }
   | {
       type: 'network_response';
@@ -197,6 +293,7 @@ export type TelemetryEvent =
       status: number;
       statusText: string;
       mimeType?: string;
+      responseHeaders?: Record<string, string>;
       ttfbMs?: number;
       pageUrl: string;
     }
@@ -280,15 +377,27 @@ export interface DebugBrowserAPI {
   updateViewportBounds: (bounds: RectBounds) => void;
   setNativeDevToolsVisible: (visible: boolean, bounds?: RectBounds) => Promise<void>;
 
-  // Diagnostics actions
+  // Diagnostics & Network inspection
   highlightElement: (tabId: string, selector: string) => Promise<boolean>;
   dismissAnomaly: (tabId: string, anomalyId: string) => Promise<void>;
-  toggleMuteRule: (tabId: string, ruleId: string) => Promise<void>;
+  toggleMuteRule: (tabId: string, ruleId: string, scope?: 'domain' | 'global') => Promise<void>;
   clearTelemetry: (tabId: string) => Promise<void>;
-  exportReport: (tabId: string, format: 'markdown' | 'json') => Promise<{ saved: boolean; path?: string; content: string }>;
+  getNetworkBody: (tabId: string, requestId: string) => Promise<NetworkBodyResult>;
+  exportReport: (
+    tabId: string,
+    format: 'markdown' | 'json' | 'har'
+  ) => Promise<{ saved: boolean; path?: string; content: string }>;
+
+  // Persistent Settings & Baselines
+  getSettings: () => Promise<DebugBrowserSettings>;
+  updateThresholds: (patch: Partial<RuleThresholds>) => Promise<DebugBrowserSettings>;
+  resetSettings: () => Promise<DebugBrowserSettings>;
+  removeMutedRule: (ruleId: string, domain?: string) => Promise<DebugBrowserSettings>;
+  resetRouteBaseline: (routeKey: string) => Promise<void>;
 
   // Subscriptions
   onBrowserState: (callback: (state: BrowserStatePayload) => void) => () => void;
   onTelemetryUpdate: (callback: (snapshot: TabTelemetrySnapshot) => void) => () => void;
+  onSettingsChanged: (callback: (settings: DebugBrowserSettings) => void) => () => void;
   onShortcutTogglePanel: (callback: () => void) => () => void;
 }

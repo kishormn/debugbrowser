@@ -2,11 +2,17 @@ import { BaseWindow, WebContentsView } from 'electron';
 import { IPC_CHANNELS } from '../shared/channels';
 import type {
   BrowserStatePayload,
+  DebugBrowserSettings,
+  NetworkBodyResult,
   RectBounds,
+  RuleThresholds,
   TabInfo,
   TabTelemetrySnapshot
 } from '../shared/types';
 import { AnomalyEngine } from './engine/anomalyEngine';
+import { buildHarJson } from './engine/harExporter';
+import type { BaselineStore } from './persistence/baselineStore';
+import type { SettingsStore } from './persistence/settingsStore';
 import { CdpCollector } from './telemetry/cdpCollector';
 
 interface ManagedTab {
@@ -17,6 +23,7 @@ interface ManagedTab {
   title: string;
   url: string;
   isLoading: boolean;
+  settleBaselineTimer: NodeJS.Timeout | null;
 }
 
 export function normalizeUserUrl(rawInput: string): string {
@@ -38,6 +45,8 @@ export class TabManager {
   private readonly window: BaseWindow;
   private readonly shellView: WebContentsView;
   private readonly playgroundUrl: string;
+  private readonly settingsStore: SettingsStore;
+  private readonly baselineStore: BaselineStore;
 
   private tabs = new Map<string, ManagedTab>();
   private tabOrder: string[] = [];
@@ -51,10 +60,18 @@ export class TabManager {
 
   private telemetryFlushTimers = new Map<string, NodeJS.Timeout>();
 
-  constructor(window: BaseWindow, shellView: WebContentsView, playgroundUrl: string) {
+  constructor(
+    window: BaseWindow,
+    shellView: WebContentsView,
+    playgroundUrl: string,
+    settingsStore: SettingsStore,
+    baselineStore: BaselineStore
+  ) {
     this.window = window;
     this.shellView = shellView;
     this.playgroundUrl = playgroundUrl;
+    this.settingsStore = settingsStore;
+    this.baselineStore = baselineStore;
   }
 
   public getPlaygroundUrl(): string {
@@ -75,7 +92,10 @@ export class TabManager {
       }
     });
 
-    const engine = new AnomalyEngine(id);
+    const engine = new AnomalyEngine(id, {
+      settingsStore: this.settingsStore,
+      baselineStore: this.baselineStore
+    });
     engine.setPageUrl(targetUrl);
 
     const collector = new CdpCollector({
@@ -91,6 +111,11 @@ export class TabManager {
           engine.setPageUrl(url);
           this.broadcastBrowserState();
         }
+      },
+      onResolvedStackTrace: (rawStack, resolvedStack, snippet) => {
+        if (engine.attachResolvedStackTrace(rawStack, resolvedStack, snippet)) {
+          this.scheduleTelemetryPush(id);
+        }
       }
     });
 
@@ -101,7 +126,8 @@ export class TabManager {
       collector,
       title: 'Loading…',
       url: targetUrl,
-      isLoading: true
+      isLoading: true,
+      settleBaselineTimer: null
     };
 
     this.tabs.set(id, tab);
@@ -121,7 +147,6 @@ export class TabManager {
     tab.engine.resetForNavigation(targetUrl);
     tab.collector.setPageUrl(targetUrl);
     void view.webContents.loadURL(targetUrl).catch((err) => {
-      // Ignore ERR_ABORTED from rapid navigation
       if (err && String(err).includes('ERR_ABORTED')) return;
       console.warn(`[TabManager] Failed to load ${targetUrl}:`, err);
     });
@@ -133,6 +158,12 @@ export class TabManager {
   public closeTab(tabId: string): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
+
+    if (tab.settleBaselineTimer) {
+      clearTimeout(tab.settleBaselineTimer);
+      tab.settleBaselineTimer = null;
+    }
+    tab.engine.commitVisitBaseline();
 
     if (this.activeTabId === tabId) {
       this.detachNativeDevToolsFrom(tab);
@@ -182,7 +213,6 @@ export class TabManager {
 
     this.activeTabId = tabId;
 
-    // Ensure active tab view is mounted at current viewport bounds
     this.window.contentView.removeChildView(nextTab.view);
     this.window.contentView.addChildView(nextTab.view);
     this.applyViewportBounds();
@@ -198,6 +228,10 @@ export class TabManager {
   public navigate(tabId: string, rawUrl: string): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
+    if (tab.settleBaselineTimer) {
+      clearTimeout(tab.settleBaselineTimer);
+      tab.settleBaselineTimer = null;
+    }
     const url = normalizeUserUrl(rawUrl);
     tab.url = url;
     tab.isLoading = true;
@@ -226,6 +260,10 @@ export class TabManager {
   public reload(tabId: string): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
+    if (tab.settleBaselineTimer) {
+      clearTimeout(tab.settleBaselineTimer);
+      tab.settleBaselineTimer = null;
+    }
     tab.engine.resetForNavigation(tab.url);
     tab.collector.clearPendingRequests();
     this.pushTelemetryNow(tabId);
@@ -279,6 +317,14 @@ export class TabManager {
     return tab.collector.highlightElement(selector);
   }
 
+  public async getNetworkBody(tabId: string, requestId: string): Promise<NetworkBodyResult> {
+    const tab = this.tabs.get(tabId);
+    if (!tab) {
+      return { requestId, body: '', base64Encoded: false, error: 'Tab not found.' };
+    }
+    return tab.collector.getNetworkResponseBody(requestId);
+  }
+
   public dismissAnomaly(tabId: string, anomalyId: string): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
@@ -287,11 +333,12 @@ export class TabManager {
     this.broadcastBrowserState();
   }
 
-  public toggleMuteRule(tabId: string, ruleId: string): void {
+  public toggleMuteRule(tabId: string, ruleId: string, scope: 'domain' | 'global' = 'domain'): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
-    tab.engine.toggleMuteRule(ruleId);
-    this.pushTelemetryNow(tabId);
+    tab.engine.toggleMuteRule(ruleId, scope);
+    this.broadcastSettings();
+    this.pushTelemetryForAllTabs();
     this.broadcastBrowserState();
   }
 
@@ -304,6 +351,44 @@ export class TabManager {
     this.broadcastBrowserState();
   }
 
+  // Settings & Baselines API
+  public getSettings(): DebugBrowserSettings {
+    return this.settingsStore.getSettings();
+  }
+
+  public updateThresholds(patch: Partial<RuleThresholds>): DebugBrowserSettings {
+    const updated = this.settingsStore.updateThresholds(patch);
+    this.broadcastSettings();
+    return updated;
+  }
+
+  public resetSettings(): DebugBrowserSettings {
+    const updated = this.settingsStore.reset();
+    this.broadcastSettings();
+    this.pushTelemetryForAllTabs();
+    this.broadcastBrowserState();
+    return updated;
+  }
+
+  public removeMutedRule(ruleId: string, domain?: string): DebugBrowserSettings {
+    const updated = this.settingsStore.removeMutedRule(ruleId, domain);
+    this.broadcastSettings();
+    this.pushTelemetryForAllTabs();
+    this.broadcastBrowserState();
+    return updated;
+  }
+
+  public resetRouteBaseline(routeKey: string): void {
+    this.baselineStore.resetRoute(routeKey);
+    for (const tab of this.tabs.values()) {
+      if (tab.engine.getRouteKey() === routeKey) {
+        tab.engine.refreshBaseline();
+        this.pushTelemetryNow(tab.id);
+      }
+    }
+    this.broadcastBrowserState();
+  }
+
   public getTabTelemetry(tabId: string): TabTelemetrySnapshot | null {
     const tab = this.tabs.get(tabId);
     return tab ? tab.engine.getSnapshot() : null;
@@ -312,6 +397,11 @@ export class TabManager {
   public getTabMarkdownReport(tabId: string): string {
     const tab = this.tabs.get(tabId);
     return tab ? tab.engine.formatMarkdownReport() : '';
+  }
+
+  public getTabHarReport(tabId: string): string {
+    const snap = this.getTabTelemetry(tabId);
+    return snap ? buildHarJson(snap) : '{}';
   }
 
   public getBrowserState(): BrowserStatePayload {
@@ -332,6 +422,8 @@ export class TabManager {
     }
     this.telemetryFlushTimers.clear();
     for (const tab of this.tabs.values()) {
+      if (tab.settleBaselineTimer) clearTimeout(tab.settleBaselineTimer);
+      tab.engine.commitVisitBaseline();
       tab.collector.dispose();
     }
     this.tabs.clear();
@@ -384,7 +476,11 @@ export class TabManager {
     });
 
     wc.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) {
+      if (isMainFrame && !isInPlace && url !== 'about:blank') {
+        if (tab.settleBaselineTimer) {
+          clearTimeout(tab.settleBaselineTimer);
+          tab.settleBaselineTimer = null;
+        }
         tab.url = url;
         tab.isLoading = true;
         tab.engine.resetForNavigation(url);
@@ -406,6 +502,13 @@ export class TabManager {
       tab.title = wc.getTitle() || tab.url;
       void tab.collector.injectObserverIntoCurrentPage();
       this.broadcastBrowserState();
+
+      // Commit baseline sample once page settles (~4.5s after load) so future visits compare cleanly
+      if (tab.settleBaselineTimer) clearTimeout(tab.settleBaselineTimer);
+      tab.settleBaselineTimer = setTimeout(() => {
+        tab.settleBaselineTimer = null;
+        tab.engine.commitVisitBaseline();
+      }, 4500);
     });
 
     wc.on('page-title-updated', (_event, title) => {
@@ -457,9 +560,20 @@ export class TabManager {
     this.shellView.webContents.send(IPC_CHANNELS.TELEMETRY_UPDATED, tab.engine.getSnapshot());
   }
 
+  private pushTelemetryForAllTabs(): void {
+    for (const id of this.tabs.keys()) {
+      this.pushTelemetryNow(id);
+    }
+  }
+
   private broadcastBrowserState(): void {
     if (this.shellView.webContents.isDestroyed()) return;
     this.shellView.webContents.send(IPC_CHANNELS.BROWSER_STATE_CHANGED, this.getBrowserState());
+  }
+
+  private broadcastSettings(): void {
+    if (this.shellView.webContents.isDestroyed()) return;
+    this.shellView.webContents.send(IPC_CHANNELS.SETTINGS_CHANGED, this.settingsStore.getSettings());
   }
 
   private toTabInfo(tab: ManagedTab): TabInfo {

@@ -1,10 +1,12 @@
 import React from 'react';
-import { Activity, Cpu, Crosshair, Layers, Zap } from 'lucide-react';
-import type { VitalSnapshot } from '../../shared/types';
+import { Activity, Cpu, Crosshair, History, Layers, RotateCcw, Zap } from 'lucide-react';
+import type { BaselineComparison, VitalSnapshot } from '../../shared/types';
 
 interface VitalsViewProps {
   vitals: VitalSnapshot;
+  baselineComparison: BaselineComparison | null;
   onHighlightElement: (selector: string) => void;
+  onResetBaseline: (routeKey: string) => void;
 }
 
 function metricTone(val: number | null, warn: number, poor: number): string {
@@ -14,7 +16,35 @@ function metricTone(val: number | null, warn: number, poor: number): string {
   return 'text-emerald-400';
 }
 
-export const VitalsView: React.FC<VitalsViewProps> = ({ vitals, onHighlightElement }) => {
+function DeltaPill({ pct }: { pct: number | null }) {
+  if (pct === null || !Number.isFinite(pct)) {
+    return <span className="text-[10px] text-slate-500">—</span>;
+  }
+  const rounded = Math.round(pct);
+  const sign = rounded > 0 ? '+' : '';
+  const cls =
+    rounded >= 25
+      ? 'bg-rose-500/20 text-rose-300 border-rose-500/35'
+      : rounded >= 10
+        ? 'bg-amber-500/20 text-amber-300 border-amber-500/35'
+        : rounded <= -5
+          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+          : 'bg-slate-800 text-slate-300 border-slate-700';
+
+  return (
+    <span className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold font-mono ${cls}`}>
+      {sign}
+      {rounded}%
+    </span>
+  );
+}
+
+export const VitalsView: React.FC<VitalsViewProps> = ({
+  vitals,
+  baselineComparison,
+  onHighlightElement,
+  onResetBaseline
+}) => {
   const heapMb =
     vitals.jsHeapUsedBytes !== null ? (vitals.jsHeapUsedBytes / (1024 * 1024)).toFixed(1) : null;
 
@@ -123,6 +153,81 @@ export const VitalsView: React.FC<VitalsViewProps> = ({ vitals, onHighlightEleme
             {vitals.jsHeapHistory.length} samples (3s)
           </div>
         </div>
+      </div>
+
+      {/* Route Baseline Regression Tracker */}
+      <div className="rounded-lg bg-[#121a2b] border border-slate-800 p-3 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+            <History className="w-3.5 h-3.5 text-sky-400" />
+            <span>Route Baseline Comparison</span>
+          </div>
+          {baselineComparison && (
+            <button
+              type="button"
+              onClick={() => onResetBaseline(baselineComparison.routeKey)}
+              title="Reset saved baseline for this route"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
+            >
+              <RotateCcw className="w-2.5 h-2.5" />
+              Reset
+            </button>
+          )}
+        </div>
+
+        {!baselineComparison ? (
+          <p className="text-[11px] text-slate-500">
+            First visit recorded for this route. Reload or revisit to compare latency, page weight, and DOM complexity against your historical baseline.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            <div className="text-[10px] text-slate-400 font-mono truncate">
+              {baselineComparison.routeKey} ({baselineComparison.visitCount} prior{' '}
+              {baselineComparison.visitCount === 1 ? 'visit' : 'visits'})
+            </div>
+
+            <div className="divide-y divide-slate-800/70 text-[11px]">
+              <div className="flex items-center justify-between py-1">
+                <span className="text-slate-400">Avg Latency</span>
+                <div className="flex items-center gap-2 font-mono">
+                  <span className="text-slate-300">
+                    {baselineComparison.current.avgRequestLatencyMs}ms{' '}
+                    <span className="text-slate-500">
+                      (base {baselineComparison.baseline.avgRequestLatencyMs}ms)
+                    </span>
+                  </span>
+                  <DeltaPill pct={baselineComparison.deltas.latencyPct} />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between py-1">
+                <span className="text-slate-400">Page Weight</span>
+                <div className="flex items-center gap-2 font-mono">
+                  <span className="text-slate-300">
+                    {Math.round(baselineComparison.current.totalTransferBytes / 1024)} KB{' '}
+                    <span className="text-slate-500">
+                      (base {Math.round(baselineComparison.baseline.totalTransferBytes / 1024)} KB)
+                    </span>
+                  </span>
+                  <DeltaPill pct={baselineComparison.deltas.bundlePct} />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between py-1">
+                <span className="text-slate-400">DOM Nodes</span>
+                <div className="flex items-center gap-2 font-mono">
+                  <span className="text-slate-300">
+                    {baselineComparison.current.domNodeCount ?? '—'}{' '}
+                    <span className="text-slate-500">
+                      (base {baselineComparison.baseline.domNodeCount})
+                    </span>
+                  </span>
+                  <DeltaPill pct={baselineComparison.deltas.domPct} />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* JS Heap Sparkline */}

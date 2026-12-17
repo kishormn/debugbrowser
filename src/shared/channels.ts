@@ -15,7 +15,15 @@ export const IPC_CHANNELS = {
   DISMISS_ANOMALY: 'diagnostics:dismiss-anomaly',
   TOGGLE_MUTE_RULE: 'diagnostics:toggle-mute-rule',
   CLEAR_TELEMETRY: 'diagnostics:clear-telemetry',
+  GET_NETWORK_BODY: 'diagnostics:get-network-body',
   EXPORT_REPORT: 'diagnostics:export-report',
+
+  // Phase 2 Settings & Baselines
+  GET_SETTINGS: 'settings:get',
+  UPDATE_THRESHOLDS: 'settings:update-thresholds',
+  RESET_SETTINGS: 'settings:reset',
+  REMOVE_MUTED_RULE: 'settings:remove-muted-rule',
+  RESET_ROUTE_BASELINE: 'baselines:reset-route',
 
   // Send (fire-and-forget from renderer)
   UPDATE_VIEWPORT_BOUNDS: 'layout:update-viewport-bounds',
@@ -23,5 +31,6 @@ export const IPC_CHANNELS = {
   // Events (main -> renderer)
   BROWSER_STATE_CHANGED: 'event:browser-state-changed',
   TELEMETRY_UPDATED: 'event:telemetry-updated',
+  SETTINGS_CHANGED: 'event:settings-changed',
   SHORTCUT_TOGGLE_PANEL: 'event:shortcut-toggle-panel'
 } as const;

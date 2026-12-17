@@ -3,7 +3,9 @@ import { IPC_CHANNELS } from '../shared/channels';
 import type {
   BrowserStatePayload,
   DebugBrowserAPI,
+  DebugBrowserSettings,
   RectBounds,
+  RuleThresholds,
   TabInfo,
   TabTelemetrySnapshot
 } from '../shared/types';
@@ -33,12 +35,23 @@ const api: DebugBrowserAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.HIGHLIGHT_ELEMENT, tabId, selector),
   dismissAnomaly: (tabId: string, anomalyId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.DISMISS_ANOMALY, tabId, anomalyId),
-  toggleMuteRule: (tabId: string, ruleId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_MUTE_RULE, tabId, ruleId),
+  toggleMuteRule: (tabId: string, ruleId: string, scope: 'domain' | 'global' = 'domain') =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_MUTE_RULE, tabId, ruleId, scope),
   clearTelemetry: (tabId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.CLEAR_TELEMETRY, tabId),
-  exportReport: (tabId: string, format: 'markdown' | 'json') =>
+  getNetworkBody: (tabId: string, requestId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.GET_NETWORK_BODY, tabId, requestId),
+  exportReport: (tabId: string, format: 'markdown' | 'json' | 'har') =>
     ipcRenderer.invoke(IPC_CHANNELS.EXPORT_REPORT, tabId, format),
+
+  getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.GET_SETTINGS),
+  updateThresholds: (patch: Partial<RuleThresholds>) =>
+    ipcRenderer.invoke(IPC_CHANNELS.UPDATE_THRESHOLDS, patch),
+  resetSettings: () => ipcRenderer.invoke(IPC_CHANNELS.RESET_SETTINGS),
+  removeMutedRule: (ruleId: string, domain?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOVE_MUTED_RULE, ruleId, domain),
+  resetRouteBaseline: (routeKey: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RESET_ROUTE_BASELINE, routeKey),
 
   onBrowserState: (callback: (state: BrowserStatePayload) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: BrowserStatePayload) => {
@@ -53,6 +66,13 @@ const api: DebugBrowserAPI = {
     };
     ipcRenderer.on(IPC_CHANNELS.TELEMETRY_UPDATED, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.TELEMETRY_UPDATED, listener);
+  },
+  onSettingsChanged: (callback: (settings: DebugBrowserSettings) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, settings: DebugBrowserSettings) => {
+      callback(settings);
+    };
+    ipcRenderer.on(IPC_CHANNELS.SETTINGS_CHANGED, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, listener);
   },
   onShortcutTogglePanel: (callback: () => void) => {
     const listener = () => callback();

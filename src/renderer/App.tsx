@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BrowserStatePayload,
+  DebugBrowserSettings,
+  NetworkBodyResult,
   RectBounds,
   RightPanelTab,
+  RuleThresholds,
   TabTelemetrySnapshot
 } from '../shared/types';
 import { RightPanel } from './components/RightPanel';
 import { TopBar } from './components/TopBar';
 
-const DEFAULT_PANEL_WIDTH = 450;
-const MIN_PANEL_WIDTH = 320;
-const MAX_PANEL_WIDTH = 760;
+const DEFAULT_PANEL_WIDTH = 460;
+const MIN_PANEL_WIDTH = 340;
+const MAX_PANEL_WIDTH = 780;
 
 export const App: React.FC = () => {
   const [browserState, setBrowserState] = useState<BrowserStatePayload>({
@@ -20,7 +23,7 @@ export const App: React.FC = () => {
     nativeDevToolsOpen: false
   });
   const [telemetryByTab, setTelemetryByTab] = useState<Record<string, TabTelemetrySnapshot>>({});
-  // Right panel is open by default as a core feature of DebugBrowser
+  const [settings, setSettings] = useState<DebugBrowserSettings | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH);
   const [activePanelTab, setActivePanelTab] = useState<RightPanelTab>('anomalies');
@@ -28,7 +31,6 @@ export const App: React.FC = () => {
 
   const viewportSlotRef = useRef<HTMLDivElement | null>(null);
 
-  // Hydrate initial state and subscribe to Main process pushes
   useEffect(() => {
     let mounted = true;
 
@@ -43,12 +45,20 @@ export const App: React.FC = () => {
       }
     });
 
+    void window.debugBrowser.getSettings().then((s) => {
+      if (mounted) setSettings(s);
+    });
+
     const unsubState = window.debugBrowser.onBrowserState((state) => {
       setBrowserState(state);
     });
 
     const unsubTelemetry = window.debugBrowser.onTelemetryUpdate((snap) => {
       setTelemetryByTab((prev) => ({ ...prev, [snap.tabId]: snap }));
+    });
+
+    const unsubSettings = window.debugBrowser.onSettingsChanged((nextSettings) => {
+      setSettings(nextSettings);
     });
 
     const unsubShortcut = window.debugBrowser.onShortcutTogglePanel(() => {
@@ -59,11 +69,11 @@ export const App: React.FC = () => {
       mounted = false;
       unsubState();
       unsubTelemetry();
+      unsubSettings();
       unsubShortcut();
     };
   }, []);
 
-  // Fetch telemetry when switching tabs if not yet cached
   useEffect(() => {
     const activeId = browserState.activeTabId;
     if (!activeId) return;
@@ -74,7 +84,6 @@ export const App: React.FC = () => {
     });
   }, [browserState.activeTabId]);
 
-  // Keep left Chromium page WebContentsView perfectly aligned with #viewport-slot
   useEffect(() => {
     const el = viewportSlotRef.current;
     if (!el) return;
@@ -101,14 +110,12 @@ export const App: React.FC = () => {
     };
   }, [panelOpen, panelWidth]);
 
-  // Hide Native DevTools overlay whenever panel closes or user switches away from DevTools tab
   useEffect(() => {
     if (!panelOpen || activePanelTab !== 'devtools') {
       void window.debugBrowser.setNativeDevToolsVisible(false);
     }
   }, [panelOpen, activePanelTab]);
 
-  // Smooth drag resizing for the right panel splitter
   useEffect(() => {
     if (!isDraggingSplitter) return;
 
@@ -141,11 +148,36 @@ export const App: React.FC = () => {
     ? telemetryByTab[browserState.activeTabId] ?? null
     : null;
 
+  const activeId = browserState.activeTabId;
+
   const handleDevToolsBoundsChange = useCallback((bounds: RectBounds) => {
     void window.debugBrowser.setNativeDevToolsVisible(true, bounds);
   }, []);
 
-  const activeId = browserState.activeTabId;
+  const handleFetchNetworkBody = useCallback(
+    async (requestId: string): Promise<NetworkBodyResult> => {
+      if (!activeId) {
+        return { requestId, body: '', base64Encoded: false, error: 'No active tab.' };
+      }
+      return window.debugBrowser.getNetworkBody(activeId, requestId);
+    },
+    [activeId]
+  );
+
+  const handleUpdateThresholds = useCallback(async (patch: Partial<RuleThresholds>) => {
+    const updated = await window.debugBrowser.updateThresholds(patch);
+    setSettings(updated);
+  }, []);
+
+  const handleResetSettings = useCallback(async () => {
+    const updated = await window.debugBrowser.resetSettings();
+    setSettings(updated);
+  }, []);
+
+  const handleRemoveMutedRule = useCallback(async (ruleId: string, domain?: string) => {
+    const updated = await window.debugBrowser.removeMutedRule(ruleId, domain);
+    setSettings(updated);
+  }, []);
 
   return (
     <div className="flex flex-col h-screen w-screen bg-[#090d16] overflow-hidden">
@@ -174,14 +206,12 @@ export const App: React.FC = () => {
       />
 
       <main className="flex flex-1 min-h-0 relative">
-        {/* Left Viewport Slot: Electron positions the active tab WebContentsView directly over this rect */}
         <div
           ref={viewportSlotRef}
           id="viewport-slot"
           className="flex-1 min-w-[320px] h-full bg-[#090d16] relative"
         />
 
-        {/* Draggable Split Handle + Right Diagnostics Panel (Open by Default) */}
         {panelOpen && (
           <>
             <div
@@ -198,6 +228,7 @@ export const App: React.FC = () => {
               width={panelWidth}
               activePanelTab={activePanelTab}
               telemetry={activeTelemetry}
+              settings={settings}
               onSelectPanelTab={setActivePanelTab}
               onHighlightElement={(selector) => {
                 if (activeId) void window.debugBrowser.highlightElement(activeId, selector);
@@ -205,21 +236,27 @@ export const App: React.FC = () => {
               onDismissAnomaly={(anomalyId) => {
                 if (activeId) void window.debugBrowser.dismissAnomaly(activeId, anomalyId);
               }}
-              onToggleMuteRule={(ruleId) => {
-                if (activeId) void window.debugBrowser.toggleMuteRule(activeId, ruleId);
+              onToggleMuteRule={(ruleId, scope) => {
+                if (activeId) void window.debugBrowser.toggleMuteRule(activeId, ruleId, scope);
               }}
               onClearTelemetry={() => {
                 if (activeId) void window.debugBrowser.clearTelemetry(activeId);
               }}
+              onFetchNetworkBody={handleFetchNetworkBody}
               onExportReport={(format) => {
                 if (activeId) void window.debugBrowser.exportReport(activeId, format);
+              }}
+              onUpdateThresholds={handleUpdateThresholds}
+              onResetSettings={handleResetSettings}
+              onRemoveMutedRule={handleRemoveMutedRule}
+              onResetRouteBaseline={(routeKey) => {
+                void window.debugBrowser.resetRouteBaseline(routeKey);
               }}
               onDevToolsBoundsChange={handleDevToolsBoundsChange}
             />
           </>
         )}
 
-        {/* Transparent overlay while dragging so the embedded WebContentsView doesn't steal mousemove events */}
         {isDraggingSplitter && <div className="fixed inset-0 z-50 cursor-col-resize" />}
       </main>
     </div>

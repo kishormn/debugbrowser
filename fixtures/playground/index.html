@@ -182,6 +182,12 @@
           <p>Appends 1,600 hidden list nodes to trigger the excessive DOM detector.</p>
           <button id="btn-dom-bloat" type="button">Inject 1,600 Nodes</button>
         </div>
+
+        <div class="card">
+          <h2>Minified Error (Source Map)</h2>
+          <p>Throws inside a 1-line minified bundle mapped back to TypeScript via Source Map v3.</p>
+          <button id="btn-sourcemap" class="danger" type="button">Throw Minified Crash</button>
+        </div>
       </div>
 
       <section class="demo-stage" id="built-in-dom-issues">
@@ -207,6 +213,7 @@
       <div id="bloat-container" style="display:none;"></div>
     </div>
 
+    <script src="/assets/minified-cart.js"></script>
     <script>
       const CORS_ORIGIN = '{{CORS_ORIGIN}}';
       const logStatus = (msg) => {
@@ -221,6 +228,13 @@
           // Intentional runtime crash
           console.log(user.profile.displayName);
         }, 10);
+      });
+
+      document.getElementById('btn-sourcemap').addEventListener('click', () => {
+        logStatus('Triggered minified bundle crash (resolving Source Map v3)...');
+        setTimeout(() => {
+          window.__triggerMinifiedCrash();
+        }, 15);
       });
 
       document.getElementById('btn-rejection').addEventListener('click', () => {
@@ -304,13 +318,13 @@
         document.getElementById('btn-http-errors').click();
         document.getElementById('btn-cors').click();
         document.getElementById('btn-uncaught').click();
+        document.getElementById('btn-sourcemap').click();
         document.getElementById('btn-storm').click();
         document.getElementById('btn-slow-burst').click();
         document.getElementById('btn-trigger-longtask').click();
         logStatus('Triggered full anomaly suite — inspect the right panel!');
       });
 
-      // Automatically fire one subtle 404 check on initial load so users see live telemetry immediately
       if (new URLSearchParams(window.location.search).get('autorun') === '1') {
         setTimeout(() => document.getElementById('btn-run-all').click(), 350);
       }

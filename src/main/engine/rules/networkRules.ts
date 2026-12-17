@@ -1,12 +1,12 @@
-import type { TelemetryEvent } from '../../../shared/types';
+import {
+  DEFAULT_RULE_THRESHOLDS,
+  type RuleThresholds,
+  type TelemetryEvent
+} from '../../../shared/types';
 import { type AnomalyDraft, normalizeUrlForFingerprint, truncateText } from './types';
 
-export const NETWORK_THRESHOLDS = {
-  SLOW_TOTAL_MS: 1500,
-  SLOW_TTFB_MS: 800,
-  LARGE_PAYLOAD_BYTES: 1024 * 1024, // 1 MB
-  DUPLICATE_WINDOW_MS: 2000,
-  DUPLICATE_MIN_COUNT: 3
+export const NETWORK_DEFAULTS = {
+  DUPLICATE_WINDOW_MS: 2000
 } as const;
 
 const LARGE_PAYLOAD_RESOURCE_TYPES = new Set([
@@ -28,11 +28,14 @@ export function isCorsFailure(event: Extract<TelemetryEvent, { type: 'network_fa
     blocked.includes('cors') ||
     err.includes('cors') ||
     err.includes('blocked_by_response') ||
-    blocked === 'other' && err.includes('err_failed')
+    (blocked === 'other' && err.includes('err_failed'))
   );
 }
 
-export function evaluateNetworkEvent(event: TelemetryEvent): AnomalyDraft[] {
+export function evaluateNetworkEvent(
+  event: TelemetryEvent,
+  thresholds: RuleThresholds = DEFAULT_RULE_THRESHOLDS
+): AnomalyDraft[] {
   const drafts: AnomalyDraft[] = [];
 
   if (event.type === 'network_response') {
@@ -88,14 +91,14 @@ export function evaluateNetworkEvent(event: TelemetryEvent): AnomalyDraft[] {
       });
     }
 
-    if (event.ttfbMs !== undefined && event.ttfbMs > NETWORK_THRESHOLDS.SLOW_TTFB_MS) {
+    if (event.ttfbMs !== undefined && event.ttfbMs > thresholds.slowTtfbMs) {
       drafts.push({
         fingerprint: `network-slow:${event.method}:${normalized}`,
         ruleId: 'network-slow-request',
         category: 'network',
-        severity: event.ttfbMs > 2500 ? 'high' : 'medium',
+        severity: event.ttfbMs > thresholds.slowTtfbMs * 3 ? 'high' : 'medium',
         title: `Slow Server Response (TTFB ${Math.round(event.ttfbMs)}ms)`,
-        description: `${event.method} ${event.url} waited ${Math.round(event.ttfbMs)}ms before receiving the first byte.`,
+        description: `${event.method} ${event.url} waited ${Math.round(event.ttfbMs)}ms before receiving the first byte (threshold: ${thresholds.slowTtfbMs}ms).`,
         likelyCause: 'Slow backend computation, unindexed database query, cold start, or missing edge caching.',
         suggestedFix: 'Profile the server handler, add HTTP caching headers (`Cache-Control`), or stream/paginate large responses.',
         evidence: {
@@ -110,15 +113,16 @@ export function evaluateNetworkEvent(event: TelemetryEvent): AnomalyDraft[] {
 
   if (event.type === 'network_finished') {
     const normalized = normalizeUrlForFingerprint(event.url);
+    const largePayloadBytes = thresholds.largePayloadKb * 1024;
 
-    if (event.durationMs > NETWORK_THRESHOLDS.SLOW_TOTAL_MS) {
+    if (event.durationMs > thresholds.slowRequestMs) {
       drafts.push({
         fingerprint: `network-slow:${event.method}:${normalized}`,
         ruleId: 'network-slow-request',
         category: 'network',
-        severity: event.durationMs > 4000 ? 'high' : 'medium',
+        severity: event.durationMs > thresholds.slowRequestMs * 2.5 ? 'high' : 'medium',
         title: `Slow Network Request (${Math.round(event.durationMs)}ms)`,
-        description: `${event.method} ${event.url} took ${Math.round(event.durationMs)}ms to complete.`,
+        description: `${event.method} ${event.url} took ${Math.round(event.durationMs)}ms to complete (threshold: ${thresholds.slowRequestMs}ms).`,
         likelyCause: 'High backend latency, large unoptimized response payload, or network congestion.',
         suggestedFix: 'Enable Brotli/gzip compression, reduce payload fields, cache responses, or move heavy work off the critical path.',
         evidence: {
@@ -132,21 +136,21 @@ export function evaluateNetworkEvent(event: TelemetryEvent): AnomalyDraft[] {
 
     if (
       LARGE_PAYLOAD_RESOURCE_TYPES.has(event.resourceType) &&
-      event.encodedDataLength > NETWORK_THRESHOLDS.LARGE_PAYLOAD_BYTES
+      event.encodedDataLength > largePayloadBytes
     ) {
       const sizeMb = (event.encodedDataLength / (1024 * 1024)).toFixed(2);
       drafts.push({
         fingerprint: `network-large-payload:${normalized}`,
         ruleId: 'network-large-payload',
         category: 'network',
-        severity: event.encodedDataLength > 3 * 1024 * 1024 ? 'high' : 'medium',
+        severity: event.encodedDataLength > largePayloadBytes * 3 ? 'high' : 'medium',
         title: `Oversized ${event.resourceType} Payload (${sizeMb} MB)`,
-        description: `${event.url} transferred ${sizeMb} MB over the network.`,
+        description: `${event.url} transferred ${sizeMb} MB over the network (threshold: ${thresholds.largePayloadKb} KB).`,
         likelyCause: 'Uncompressed bundle, unoptimized high-resolution image, or unpaginated API response.',
         suggestedFix:
           event.resourceType === 'Image'
             ? 'Convert images to AVIF/WebP, serve responsive sizes (`srcset`), and lazy-load below-the-fold images.'
-            : 'Enable code-splitting, tree-shaking, Brotli compression, or pagination to keep transfers under 1 MB.',
+            : 'Enable code-splitting, tree-shaking, Brotli compression, or pagination to reduce transfer size.',
         evidence: {
           url: event.url,
           method: event.method,
@@ -212,7 +216,7 @@ export function createDuplicateBurstDraft(
     category: 'network',
     severity: burstCount >= 6 ? 'high' : 'medium',
     title: `Duplicate API Request Burst (${burstCount}× ${method} ${truncateText(normalized, 48)})`,
-    description: `${burstCount} identical requests to ${url} were triggered within ${NETWORK_THRESHOLDS.DUPLICATE_WINDOW_MS / 1000}s.`,
+    description: `${burstCount} identical requests to ${url} were triggered within ${NETWORK_DEFAULTS.DUPLICATE_WINDOW_MS / 1000}s.`,
     likelyCause: 'Missing effect dependency array, un-memoized fetch inside a re-rendering component, or un-debounced user input handler.',
     suggestedFix: 'Deduplicate in-flight requests, cache responses (e.g., SWR/TanStack Query), or audit React `useEffect` dependencies.',
     evidence: {

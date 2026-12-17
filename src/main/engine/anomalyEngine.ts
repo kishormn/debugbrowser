@@ -1,20 +1,31 @@
-import type {
-  Anomaly,
-  AnomalySeverity,
-  ConsoleEntry,
-  NetworkEntry,
-  TabTelemetrySnapshot,
-  TelemetryEvent,
-  VitalSnapshot
+import {
+  DEFAULT_RULE_THRESHOLDS,
+  type Anomaly,
+  type AnomalySeverity,
+  type BaselineComparison,
+  type ConsoleEntry,
+  type NetworkEntry,
+  type RouteBaseline,
+  type RuleThresholds,
+  type TabTelemetrySnapshot,
+  type TelemetryEvent,
+  type VitalSnapshot
 } from '../../shared/types';
+import {
+  BaselineStore,
+  normalizeRouteKey,
+  type RouteVisitSample
+} from '../persistence/baselineStore';
+import { extractDomain, SettingsStore } from '../persistence/settingsStore';
 import { computeHealthSummary } from './healthScore';
 import { evaluateDomA11yEvent } from './rules/domA11yRules';
 import {
   createDuplicateBurstDraft,
   evaluateNetworkEvent,
-  NETWORK_THRESHOLDS
+  NETWORK_DEFAULTS
 } from './rules/networkRules';
 import { evaluatePerformanceEvent } from './rules/performanceRules';
+import { evaluateBaselineRegressions } from './rules/regressionRules';
 import { evaluateRuntimeEvent } from './rules/runtimeRules';
 import { evaluateSecurityEvent } from './rules/securityRules';
 import { type AnomalyDraft, normalizeUrlForFingerprint } from './rules/types';
@@ -35,14 +46,26 @@ const SEVERITY_RANK: Record<AnomalySeverity, number> = {
   info: 1
 };
 
+export interface AnomalyEngineDeps {
+  settingsStore?: SettingsStore;
+  baselineStore?: BaselineStore;
+}
+
 export class AnomalyEngine {
   private readonly tabId: string;
+  private readonly settingsStore?: SettingsStore;
+  private readonly baselineStore?: BaselineStore;
+
   private pageUrl = '';
+  private domain = '';
+  private routeKey = '';
+  private activeBaseline: RouteBaseline | null = null;
+  private baselineCommittedForVisit = false;
   private idSeq = 0;
 
   private anomaliesByFingerprint = new Map<string, Anomaly>();
   private dismissedIds = new Set<string>();
-  private mutedRules = new Set<string>();
+  private localMutedRules = new Set<string>();
 
   private consoleEntries: ConsoleEntry[] = [];
   private networkMap = new Map<string, NetworkEntry>();
@@ -55,8 +78,10 @@ export class AnomalyEngine {
   private recentRequestTimestamps = new Map<string, number[]>();
   private recentConsoleErrorTimestamps = new Map<string, number[]>();
 
-  constructor(tabId: string) {
+  constructor(tabId: string, deps: AnomalyEngineDeps = {}) {
     this.tabId = tabId;
+    this.settingsStore = deps.settingsStore;
+    this.baselineStore = deps.baselineStore;
   }
 
   private createEmptyVitals(): VitalSnapshot {
@@ -78,12 +103,46 @@ export class AnomalyEngine {
     return `${this.tabId}-${prefix}-${this.idSeq}`;
   }
 
+  private getThresholds(): RuleThresholds {
+    return this.settingsStore?.getThresholds() ?? DEFAULT_RULE_THRESHOLDS;
+  }
+
+  private getEffectiveMutedRules(): Set<string> {
+    if (this.settingsStore) {
+      return new Set(this.settingsStore.getEffectiveMutedRules(this.domain));
+    }
+    return this.localMutedRules;
+  }
+
+  public getDomain(): string {
+    return this.domain;
+  }
+
+  public getRouteKey(): string {
+    return this.routeKey;
+  }
+
   public setPageUrl(url: string): void {
     this.pageUrl = url;
+    this.domain = extractDomain(url);
+    const nextRoute = normalizeRouteKey(url);
+    if (nextRoute && nextRoute !== this.routeKey) {
+      this.routeKey = nextRoute;
+      this.activeBaseline = this.baselineStore?.getBaseline(nextRoute) ?? null;
+      this.baselineCommittedForVisit = false;
+    }
   }
 
   public resetForNavigation(newUrl: string): void {
+    // Persist completed visit metrics into BaselineStore before clearing
+    this.commitVisitBaseline();
+
     this.pageUrl = newUrl;
+    this.domain = extractDomain(newUrl);
+    this.routeKey = normalizeRouteKey(newUrl);
+    this.activeBaseline = this.baselineStore?.getBaseline(this.routeKey) ?? null;
+    this.baselineCommittedForVisit = false;
+
     this.anomaliesByFingerprint.clear();
     this.dismissedIds.clear();
     this.consoleEntries = [];
@@ -95,6 +154,32 @@ export class AnomalyEngine {
     this.recentConsoleErrorTimestamps.clear();
   }
 
+  public refreshBaseline(): void {
+    this.activeBaseline = this.baselineStore?.getBaseline(this.routeKey) ?? null;
+    // Remove stale regression anomalies if baseline was reset
+    if (!this.activeBaseline) {
+      for (const [fp, anomaly] of this.anomaliesByFingerprint.entries()) {
+        if (anomaly.category === 'regression') {
+          this.anomaliesByFingerprint.delete(fp);
+        }
+      }
+    }
+  }
+
+  public commitVisitBaseline(): void {
+    if (!this.baselineStore || !this.routeKey || this.baselineCommittedForVisit) return;
+    const sample = this.computeCurrentVisitSample();
+    if (
+      sample.totalTransferBytes === 0 &&
+      sample.domNodeCount === 0 &&
+      sample.avgRequestLatencyMs === 0
+    ) {
+      return;
+    }
+    this.baselineStore.recordVisit(this.routeKey, sample);
+    this.baselineCommittedForVisit = true;
+  }
+
   public dismissAnomaly(anomalyId: string): void {
     this.dismissedIds.add(anomalyId);
     for (const anomaly of this.anomaliesByFingerprint.values()) {
@@ -104,16 +189,46 @@ export class AnomalyEngine {
     }
   }
 
-  public toggleMuteRule(ruleId: string): void {
-    if (this.mutedRules.has(ruleId)) {
-      this.mutedRules.delete(ruleId);
-    } else {
-      this.mutedRules.add(ruleId);
+  public toggleMuteRule(ruleId: string, scope: 'domain' | 'global' = 'domain'): void {
+    if (this.settingsStore) {
+      const targetDomain = scope === 'domain' && this.domain ? this.domain : undefined;
+      this.settingsStore.toggleMutedRule(ruleId, targetDomain);
+      return;
     }
+    if (this.localMutedRules.has(ruleId)) {
+      this.localMutedRules.delete(ruleId);
+    } else {
+      this.localMutedRules.add(ruleId);
+    }
+  }
+
+  public attachResolvedStackTrace(
+    rawStackTrace: string,
+    resolvedStackTrace: string,
+    sourceSnippet?: string
+  ): boolean {
+    let updated = false;
+    for (const anomaly of this.anomaliesByFingerprint.values()) {
+      if (anomaly.evidence.stackTrace === rawStackTrace) {
+        anomaly.evidence.resolvedStackTrace = resolvedStackTrace;
+        if (sourceSnippet) {
+          anomaly.evidence.sourceSnippet = sourceSnippet;
+        }
+        updated = true;
+      }
+    }
+    for (const entry of this.consoleEntries) {
+      if (entry.stackTrace === rawStackTrace) {
+        entry.resolvedStackTrace = resolvedStackTrace;
+        updated = true;
+      }
+    }
+    return updated;
   }
 
   public ingest(event: TelemetryEvent): Anomaly[] {
     const affected: Anomaly[] = [];
+    const thresholds = this.getThresholds();
 
     // 1. Update live telemetry stores first
     this.recordTelemetryState(event);
@@ -123,34 +238,44 @@ export class AnomalyEngine {
       return affected;
     }
 
-    // 3. Evaluate deterministic rule suites
+    // 3. Evaluate deterministic rule suites using active thresholds
     const drafts: AnomalyDraft[] = [];
 
     const runtimeDraft = evaluateRuntimeEvent(event);
     if (runtimeDraft) drafts.push(runtimeDraft);
 
-    drafts.push(...evaluateNetworkEvent(event));
+    drafts.push(...evaluateNetworkEvent(event, thresholds));
 
     const securityDraft = evaluateSecurityEvent(event);
     if (securityDraft) drafts.push(securityDraft);
 
-    drafts.push(...evaluatePerformanceEvent(event, this.vitals.jsHeapHistory));
+    drafts.push(...evaluatePerformanceEvent(event, this.vitals.jsHeapHistory, thresholds));
 
     const domDraft = evaluateDomA11yEvent(event);
     if (domDraft) drafts.push(domDraft);
 
     // 4. Stateful duplicate-request burst detection
     if (event.type === 'network_request_start') {
-      const burstDraft = this.checkDuplicateRequestBurst(event);
+      const burstDraft = this.checkDuplicateRequestBurst(event, thresholds);
       if (burstDraft) drafts.push(burstDraft);
     }
 
-    // 5. Upsert drafts with deduplication & storm escalation
+    // 5. Cross-visit baseline regression evaluation on network finish / perf sample
+    if (
+      this.activeBaseline &&
+      (event.type === 'network_finished' ||
+        event.type === 'perf_metrics' ||
+        event.type === 'page_observer_lcp')
+    ) {
+      const comparison = this.computeBaselineComparison();
+      drafts.push(...evaluateBaselineRegressions(comparison, thresholds));
+    }
+
+    // 6. Upsert drafts with deduplication & storm escalation
     for (const draft of drafts) {
       const anomaly = this.upsertAnomaly(draft, event.timestamp);
       affected.push(anomaly);
 
-      // Link console / network entries to anomaly IDs
       if (event.type === 'console_message' && this.consoleEntries.length > 0) {
         this.consoleEntries[this.consoleEntries.length - 1].anomalyId = anomaly.id;
       }
@@ -176,12 +301,62 @@ export class AnomalyEngine {
       }
     }
 
-    // 6. Check console error storm escalation
+    // 7. Check console error storm escalation
     if (event.type === 'console_message' && event.level === 'error' && affected.length > 0) {
       this.checkConsoleStormEscalation(affected[0], event.timestamp);
     }
 
     return affected;
+  }
+
+  private computeCurrentVisitSample(): RouteVisitSample {
+    let durationSum = 0;
+    let durationCount = 0;
+    let totalBytes = 0;
+
+    for (const net of this.networkMap.values()) {
+      if (typeof net.durationMs === 'number' && net.durationMs > 0) {
+        durationSum += net.durationMs;
+        durationCount += 1;
+      }
+      if (typeof net.encodedDataLength === 'number' && net.encodedDataLength > 0) {
+        totalBytes += net.encodedDataLength;
+      }
+    }
+
+    return {
+      avgRequestLatencyMs: durationCount > 0 ? durationSum / durationCount : 0,
+      totalTransferBytes: totalBytes,
+      domNodeCount: this.vitals.domNodeCount ?? 0,
+      lcpMs: this.vitals.lcpMs
+    };
+  }
+
+  private computeBaselineComparison(): BaselineComparison | null {
+    if (!this.activeBaseline || !this.routeKey) return null;
+    const sample = this.computeCurrentVisitSample();
+    const pctDelta = (curr: number | null, base: number | null): number | null => {
+      if (curr === null || base === null || base <= 0 || curr <= 0) return null;
+      return ((curr - base) / base) * 100;
+    };
+
+    return {
+      routeKey: this.routeKey,
+      visitCount: this.activeBaseline.visitCount,
+      baseline: this.activeBaseline,
+      current: {
+        avgRequestLatencyMs: Math.round(sample.avgRequestLatencyMs),
+        totalTransferBytes: sample.totalTransferBytes,
+        domNodeCount: this.vitals.domNodeCount,
+        lcpMs: this.vitals.lcpMs
+      },
+      deltas: {
+        latencyPct: pctDelta(sample.avgRequestLatencyMs, this.activeBaseline.avgRequestLatencyMs),
+        bundlePct: pctDelta(sample.totalTransferBytes, this.activeBaseline.totalTransferBytes),
+        domPct: pctDelta(this.vitals.domNodeCount, this.activeBaseline.domNodeCount),
+        lcpPct: pctDelta(this.vitals.lcpMs, this.activeBaseline.lcpMs)
+      }
+    };
   }
 
   private recordTelemetryState(event: TelemetryEvent): void {
@@ -194,7 +369,8 @@ export class AnomalyEngine {
           timestamp: event.timestamp,
           url: event.url,
           lineNumber: event.lineNumber,
-          stackTrace: event.stackTrace
+          stackTrace: event.stackTrace,
+          resolvedStackTrace: event.resolvedStackTrace
         });
         if (this.consoleEntries.length > MAX_CONSOLE_ENTRIES) {
           this.consoleEntries.shift();
@@ -211,7 +387,8 @@ export class AnomalyEngine {
           source: 'exception',
           url: event.url,
           lineNumber: event.lineNumber,
-          stackTrace: event.stackTrace
+          stackTrace: event.stackTrace,
+          resolvedStackTrace: event.resolvedStackTrace
         });
         if (this.consoleEntries.length > MAX_CONSOLE_ENTRIES) {
           this.consoleEntries.shift();
@@ -249,6 +426,8 @@ export class AnomalyEngine {
           url: event.url,
           method: event.method,
           resourceType: event.resourceType,
+          requestHeaders: event.requestHeaders,
+          postData: event.postData,
           startTime: event.timestamp,
           mixedContent:
             event.pageUrl.startsWith('https://') &&
@@ -272,6 +451,7 @@ export class AnomalyEngine {
           existing.status = event.status;
           existing.statusText = event.statusText;
           existing.mimeType = event.mimeType;
+          existing.responseHeaders = event.responseHeaders;
           existing.responseTime = event.timestamp;
           existing.ttfbMs = event.ttfbMs;
         } else {
@@ -283,6 +463,7 @@ export class AnomalyEngine {
             status: event.status,
             statusText: event.statusText,
             mimeType: event.mimeType,
+            responseHeaders: event.responseHeaders,
             startTime: event.timestamp,
             responseTime: event.timestamp,
             ttfbMs: event.ttfbMs,
@@ -377,7 +558,6 @@ export class AnomalyEngine {
     if (event.type === 'browser_log') {
       const lower = event.text.toLowerCase();
       if (lower.includes('cors policy') || lower.includes('access-control-allow-origin')) {
-        // Attach to recent CORS anomaly if matching or latest
         const match =
           this.recentCorsAnomalies.find(
             (item) => item.url && event.text.includes(normalizeUrlForFingerprint(item.url))
@@ -397,7 +577,6 @@ export class AnomalyEngine {
           }
         }
 
-        // Otherwise create a CORS anomaly directly from the browser log
         const urlMatch = event.text.match(/https?:\/\/[^\s'"]+/);
         const targetUrl = urlMatch ? urlMatch[0] : event.url ?? 'cross-origin resource';
         const fp = `network-cors:${normalizeUrlForFingerprint(targetUrl)}`;
@@ -430,7 +609,6 @@ export class AnomalyEngine {
       }
     }
 
-    // Correlate `TypeError: Failed to fetch` unhandled rejection right after a CORS block
     if (
       event.type === 'runtime_exception' &&
       event.message.toLowerCase().includes('failed to fetch') &&
@@ -456,19 +634,20 @@ export class AnomalyEngine {
   }
 
   private checkDuplicateRequestBurst(
-    event: Extract<TelemetryEvent, { type: 'network_request_start' }>
+    event: Extract<TelemetryEvent, { type: 'network_request_start' }>,
+    thresholds: RuleThresholds
   ): AnomalyDraft | null {
     if (event.resourceType !== 'Fetch' && event.resourceType !== 'XHR') {
       return null;
     }
     const key = `${event.method}:${event.url}`;
     const timestamps = (this.recentRequestTimestamps.get(key) ?? []).filter(
-      (ts) => event.timestamp - ts <= NETWORK_THRESHOLDS.DUPLICATE_WINDOW_MS
+      (ts) => event.timestamp - ts <= NETWORK_DEFAULTS.DUPLICATE_WINDOW_MS
     );
     timestamps.push(event.timestamp);
     this.recentRequestTimestamps.set(key, timestamps);
 
-    if (timestamps.length >= NETWORK_THRESHOLDS.DUPLICATE_MIN_COUNT) {
+    if (timestamps.length >= thresholds.duplicateBurstCount) {
       return createDuplicateBurstDraft(event.method, event.url, timestamps.length);
     }
     return null;
@@ -496,11 +675,9 @@ export class AnomalyEngine {
     if (existing) {
       existing.count += 1;
       existing.lastSeenAt = timestamp;
-      // Escalate severity if new draft is more severe
       if (SEVERITY_RANK[draft.severity] > SEVERITY_RANK[existing.severity]) {
         existing.severity = draft.severity;
       }
-      // Refresh latest metric/description for dynamic metrics (CLS, DOM size, burst count)
       existing.title = draft.title;
       existing.description = draft.description;
       existing.evidence = {
@@ -543,11 +720,13 @@ export class AnomalyEngine {
       .map((id) => this.networkMap.get(id))
       .filter((entry): entry is NetworkEntry => entry !== undefined);
 
-    const health = computeHealthSummary(anomalies, this.mutedRules);
+    const effectiveMuted = this.getEffectiveMutedRules();
+    const health = computeHealthSummary(anomalies, effectiveMuted);
 
     return {
       tabId: this.tabId,
       url: this.pageUrl,
+      domain: this.domain,
       anomalies,
       consoleEntries: [...this.consoleEntries],
       networkEntries,
@@ -558,15 +737,15 @@ export class AnomalyEngine {
         jsHeapHistory: [...this.vitals.jsHeapHistory]
       },
       health,
-      mutedRules: Array.from(this.mutedRules)
+      mutedRules: Array.from(effectiveMuted),
+      baselineComparison: this.computeBaselineComparison()
     };
   }
 
   public formatMarkdownReport(): string {
     const snap = this.getSnapshot();
-    const active = snap.anomalies.filter(
-      (a) => !a.dismissed && !this.mutedRules.has(a.ruleId)
-    );
+    const muted = new Set(snap.mutedRules);
+    const active = snap.anomalies.filter((a) => !a.dismissed && !muted.has(a.ruleId));
 
     const lines: string[] = [
       `# DebugBrowser Diagnostic Report`,
@@ -606,7 +785,9 @@ export class AnomalyEngine {
         if (a.evidence.correlatedSignals && a.evidence.correlatedSignals.length > 0) {
           lines.push(`- **Correlated Signals:** ${a.evidence.correlatedSignals.join(', ')}`);
         }
-        if (a.evidence.stackTrace) {
+        if (a.evidence.resolvedStackTrace) {
+          lines.push('', '**Resolved Stack Trace (Source Map):**', '```', a.evidence.resolvedStackTrace, '```');
+        } else if (a.evidence.stackTrace) {
           lines.push('', '```', a.evidence.stackTrace, '```');
         }
         lines.push('');

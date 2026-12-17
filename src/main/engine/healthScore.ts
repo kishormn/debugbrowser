@@ -19,7 +19,8 @@ const CATEGORY_CAPS: Record<AnomalyCategory, number> = {
   performance: 24,
   security: 24,
   assets: 14,
-  accessibility: 12
+  accessibility: 12,
+  regression: 18
 };
 
 export function computeHealthSummary(
@@ -40,7 +41,8 @@ export function computeHealthSummary(
     performance: 0,
     security: 0,
     assets: 0,
-    accessibility: 0
+    accessibility: 0,
+    regression: 0
   };
 
   const categoryDeductions: Record<AnomalyCategory, number> = {
@@ -49,7 +51,8 @@ export function computeHealthSummary(
     performance: 0,
     security: 0,
     assets: 0,
-    accessibility: 0
+    accessibility: 0,
+    regression: 0
   };
 
   let totalActive = 0;
@@ -62,7 +65,6 @@ export function computeHealthSummary(
     countsBySeverity[anomaly.severity] += 1;
     countsByCategory[anomaly.category] += 1;
 
-    // Repeated occurrences add a small logarithmic penalty so storms still register
     const repeatMultiplier = 1 + Math.min(0.6, Math.log10(Math.max(1, anomaly.count)) * 0.3);
     const penalty = SEVERITY_WEIGHTS[anomaly.severity] * repeatMultiplier;
     categoryDeductions[anomaly.category] = Math.min(

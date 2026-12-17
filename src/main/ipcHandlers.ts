@@ -1,7 +1,7 @@
 import { dialog, ipcMain } from 'electron';
 import fs from 'fs/promises';
 import { IPC_CHANNELS } from '../shared/channels';
-import type { RectBounds } from '../shared/types';
+import type { RectBounds, RuleThresholds } from '../shared/types';
 import type { TabManager } from './tabManager';
 
 export function registerIpcHandlers(tabManager: TabManager): void {
@@ -60,31 +60,42 @@ export function registerIpcHandlers(tabManager: TabManager): void {
     tabManager.dismissAnomaly(tabId, anomalyId);
   });
 
-  ipcMain.handle(IPC_CHANNELS.TOGGLE_MUTE_RULE, (_event, tabId: string, ruleId: string) => {
-    tabManager.toggleMuteRule(tabId, ruleId);
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.TOGGLE_MUTE_RULE,
+    (_event, tabId: string, ruleId: string, scope: 'domain' | 'global' = 'domain') => {
+      tabManager.toggleMuteRule(tabId, ruleId, scope);
+    }
+  );
 
   ipcMain.handle(IPC_CHANNELS.CLEAR_TELEMETRY, (_event, tabId: string) => {
     tabManager.clearTelemetry(tabId);
   });
 
+  ipcMain.handle(IPC_CHANNELS.GET_NETWORK_BODY, (_event, tabId: string, requestId: string) =>
+    tabManager.getNetworkBody(tabId, requestId)
+  );
+
   ipcMain.handle(
     IPC_CHANNELS.EXPORT_REPORT,
-    async (_event, tabId: string, format: 'markdown' | 'json') => {
+    async (_event, tabId: string, format: 'markdown' | 'json' | 'har') => {
       const content =
         format === 'markdown'
           ? tabManager.getTabMarkdownReport(tabId)
-          : JSON.stringify(tabManager.getTabTelemetry(tabId), null, 2);
+          : format === 'har'
+            ? tabManager.getTabHarReport(tabId)
+            : JSON.stringify(tabManager.getTabTelemetry(tabId), null, 2);
 
-      const ext = format === 'markdown' ? 'md' : 'json';
+      const ext = format === 'markdown' ? 'md' : format === 'har' ? 'har' : 'json';
+      const filterMap = {
+        markdown: { name: 'Markdown', extensions: ['md'] },
+        json: { name: 'JSON', extensions: ['json'] },
+        har: { name: 'HTTP Archive (HAR 1.2)', extensions: ['har'] }
+      };
+
       const result = await dialog.showSaveDialog({
-        title: 'Export DebugBrowser Diagnostic Report',
-        defaultPath: `debugbrowser-report-${Date.now()}.${ext}`,
-        filters: [
-          format === 'markdown'
-            ? { name: 'Markdown', extensions: ['md'] }
-            : { name: 'JSON', extensions: ['json'] }
-        ]
+        title: `Export DebugBrowser ${format.toUpperCase()} Report`,
+        defaultPath: `debugbrowser-${format === 'har' ? 'network' : 'report'}-${Date.now()}.${ext}`,
+        filters: [filterMap[format]]
       });
 
       if (result.canceled || !result.filePath) {
@@ -95,4 +106,21 @@ export function registerIpcHandlers(tabManager: TabManager): void {
       return { saved: true, path: result.filePath, content };
     }
   );
+
+  // Phase 2 Settings & Baselines handlers
+  ipcMain.handle(IPC_CHANNELS.GET_SETTINGS, () => tabManager.getSettings());
+
+  ipcMain.handle(IPC_CHANNELS.UPDATE_THRESHOLDS, (_event, patch: Partial<RuleThresholds>) =>
+    tabManager.updateThresholds(patch)
+  );
+
+  ipcMain.handle(IPC_CHANNELS.RESET_SETTINGS, () => tabManager.resetSettings());
+
+  ipcMain.handle(IPC_CHANNELS.REMOVE_MUTED_RULE, (_event, ruleId: string, domain?: string) =>
+    tabManager.removeMutedRule(ruleId, domain)
+  );
+
+  ipcMain.handle(IPC_CHANNELS.RESET_ROUTE_BASELINE, (_event, routeKey: string) => {
+    tabManager.resetRouteBaseline(routeKey);
+  });
 }
