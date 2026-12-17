@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DebugBrowser Anomaly Playground</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 32px;
+        background: #0b0f19;
+        color: #e2e8f0;
+        line-height: 1.5;
+      }
+      .container {
+        max-width: 840px;
+        margin: 0 auto;
+      }
+      header {
+        border-bottom: 1px solid #1e293b;
+        padding-bottom: 18px;
+        margin-bottom: 24px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 26px;
+        color: #f8fafc;
+      }
+      .subtitle {
+        margin: 0;
+        color: #94a3b8;
+        font-size: 14px;
+      }
+      .banner-slot {
+        margin-bottom: 16px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        gap: 12px;
+        margin: 20px 0 28px;
+      }
+      .card {
+        background: #111827;
+        border: 1px solid #1f2937;
+        border-radius: 10px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .card h2 {
+        margin: 0;
+        font-size: 14px;
+        color: #f1f5f9;
+      }
+      .card p {
+        margin: 0;
+        font-size: 12px;
+        color: #94a3b8;
+        flex: 1;
+      }
+      button {
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1px solid #334155;
+        border-radius: 7px;
+        padding: 8px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+      button:hover {
+        background: #273449;
+        border-color: #475569;
+      }
+      button.primary {
+        background: #2563eb;
+        border-color: #3b82f6;
+      }
+      button.primary:hover {
+        background: #1d4ed8;
+      }
+      button.danger {
+        background: #7f1d1d;
+        border-color: #b91c1c;
+      }
+      .demo-stage {
+        background: #111827;
+        border: 1px solid #1f2937;
+        border-radius: 10px;
+        padding: 16px;
+        margin-top: 20px;
+      }
+      .demo-stage h3 {
+        margin: 0 0 12px;
+        font-size: 14px;
+        color: #cbd5e1;
+      }
+      .demo-row {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      .status-log {
+        margin-top: 16px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: #38bdf8;
+        min-height: 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div id="cls-banner-slot" class="banner-slot"></div>
+
+      <header>
+        <h1>DebugBrowser Anomaly Playground</h1>
+        <p class="subtitle">
+          Interactive test bench for verifying live CDP telemetry, root-cause correlation, element highlighting, and Health Score updates in the right diagnostics panel.
+        </p>
+      </header>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom: 18px;">
+        <button id="btn-run-all" class="primary" type="button">Trigger Full Anomaly Suite</button>
+        <button id="btn-trigger-cls" type="button">Trigger Layout Shift (CLS)</button>
+        <button id="btn-trigger-longtask" type="button">Trigger Main-Thread Long Task (180ms)</button>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Runtime Exception</h2>
+          <p>Throws an uncaught TypeError with a full stack trace.</p>
+          <button id="btn-uncaught" class="danger" type="button">Throw TypeError</button>
+        </div>
+
+        <div class="card">
+          <h2>Unhandled Rejection</h2>
+          <p>Rejects an async Promise without a catch handler.</p>
+          <button id="btn-rejection" class="danger" type="button">Reject Promise</button>
+        </div>
+
+        <div class="card">
+          <h2>Console Error Storm</h2>
+          <p>Emits 7 identical console.error calls within 500ms to test storm escalation.</p>
+          <button id="btn-storm" type="button">Fire Error Storm (×7)</button>
+        </div>
+
+        <div class="card">
+          <h2>HTTP 500 &amp; 404 APIs</h2>
+          <p>Calls failing local API endpoints returning 500 and 404 responses.</p>
+          <button id="btn-http-errors" type="button">Call 500 &amp; 404 APIs</button>
+        </div>
+
+        <div class="card">
+          <h2>Correlated CORS Block</h2>
+          <p>Requests a cross-origin server without CORS headers to verify multi-signal correlation.</p>
+          <button id="btn-cors" class="danger" type="button">Trigger CORS Failure</button>
+        </div>
+
+        <div class="card">
+          <h2>Slow API &amp; Duplicate Burst</h2>
+          <p>Triggers a 1.8s slow endpoint plus 4 duplicate simultaneous fetches.</p>
+          <button id="btn-slow-burst" type="button">Run Slow + Burst</button>
+        </div>
+
+        <div class="card">
+          <h2>Oversized Payload (1.2 MB)</h2>
+          <p>Fetches a large uncompressed JSON payload exceeding the 1 MB threshold.</p>
+          <button id="btn-large" type="button">Fetch 1.2 MB Payload</button>
+        </div>
+
+        <div class="card">
+          <h2>DOM Bloat (+1,600 nodes)</h2>
+          <p>Appends 1,600 hidden list nodes to trigger the excessive DOM detector.</p>
+          <button id="btn-dom-bloat" type="button">Inject 1,600 Nodes</button>
+        </div>
+      </div>
+
+      <section class="demo-stage" id="built-in-dom-issues">
+        <h3>Built-in DOM &amp; Accessibility Samples (Click "Highlight on Page" in Right Panel)</h3>
+        <div class="demo-row">
+          <!-- Deliberately broken image with missing alt to verify asset + a11y detectors on load -->
+          <img id="broken-hero-img" src="/assets/missing-preview.png" width="96" height="64" style="border:1px dashed #ef4444; border-radius:6px;" />
+
+          <!-- Deliberately unlabeled icon-only button -->
+          <button id="unlabeled-icon-btn" type="button" style="width:36px; height:36px; display:inline-flex; align-items:center; justify-content:center;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+            </svg>
+          </button>
+
+          <!-- Deliberately duplicate IDs -->
+          <span id="dup-badge" style="font-size:12px; color:#94a3b8;">Sample Node A (#dup-badge)</span>
+          <span id="dup-badge" style="font-size:12px; color:#94a3b8;">Sample Node B (#dup-badge)</span>
+        </div>
+        <div id="status-log" class="status-log">Ready — click any button above or open any website in the URL bar.</div>
+      </section>
+
+      <div id="bloat-container" style="display:none;"></div>
+    </div>
+
+    <script>
+      const CORS_ORIGIN = '{{CORS_ORIGIN}}';
+      const logStatus = (msg) => {
+        const el = document.getElementById('status-log');
+        if (el) el.textContent = msg;
+      };
+
+      document.getElementById('btn-uncaught').addEventListener('click', () => {
+        logStatus('Triggered uncaught TypeError...');
+        setTimeout(() => {
+          const user = undefined;
+          // Intentional runtime crash
+          console.log(user.profile.displayName);
+        }, 10);
+      });
+
+      document.getElementById('btn-rejection').addEventListener('click', () => {
+        logStatus('Triggered unhandled Promise rejection...');
+        Promise.reject(new Error('CheckoutSessionExpired: Unable to refresh token'));
+      });
+
+      document.getElementById('btn-storm').addEventListener('click', () => {
+        logStatus('Firing 7 identical console.error calls...');
+        for (let i = 0; i < 7; i += 1) {
+          setTimeout(() => {
+            console.error('RenderLoopError: Cannot compute layout bounds for NaN viewport');
+          }, i * 50);
+        }
+      });
+
+      document.getElementById('btn-http-errors').addEventListener('click', async () => {
+        logStatus('Calling /api/error-500 and /api/missing-404...');
+        await Promise.allSettled([
+          fetch('/api/error-500'),
+          fetch('/api/missing-404')
+        ]);
+      });
+
+      document.getElementById('btn-cors').addEventListener('click', () => {
+        logStatus('Requesting cross-origin endpoint without CORS headers...');
+        fetch(CORS_ORIGIN + '/api/private-data').then((r) => r.json());
+      });
+
+      document.getElementById('btn-slow-burst').addEventListener('click', () => {
+        logStatus('Triggering slow endpoint (1.8s) + 4 duplicate requests...');
+        fetch('/api/slow');
+        for (let i = 0; i < 4; i += 1) {
+          fetch('/api/items?category=featured');
+        }
+      });
+
+      document.getElementById('btn-large').addEventListener('click', async () => {
+        logStatus('Fetching 1.2 MB payload...');
+        await fetch('/api/large');
+        logStatus('1.2 MB payload received — check Network & Anomalies panel.');
+      });
+
+      document.getElementById('btn-trigger-cls').addEventListener('click', () => {
+        logStatus('Injecting late banner to cause layout shift...');
+        setTimeout(() => {
+          const slot = document.getElementById('cls-banner-slot');
+          const banner = document.createElement('div');
+          banner.id = 'late-promo-banner';
+          banner.style.cssText =
+            'height:180px; background:linear-gradient(135deg,#991b1b,#b45309); border-radius:10px; padding:18px; display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;';
+          banner.innerHTML = '<strong>Late-Inserted Promo Banner (caused CLS)</strong>';
+          slot.appendChild(banner);
+        }, 600);
+      });
+
+      document.getElementById('btn-trigger-longtask').addEventListener('click', () => {
+        logStatus('Blocking main thread for 180ms...');
+        setTimeout(() => {
+          const end = performance.now() + 185;
+          while (performance.now() < end) {
+            Math.sqrt(Math.random() * 99999);
+          }
+          logStatus('Long task completed (185ms).');
+        }, 30);
+      });
+
+      document.getElementById('btn-dom-bloat').addEventListener('click', () => {
+        const container = document.getElementById('bloat-container');
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < 1600; i += 1) {
+          const item = document.createElement('div');
+          item.textContent = 'row-' + i;
+          frag.appendChild(item);
+        }
+        container.appendChild(frag);
+        logStatus('Injected 1,600 DOM nodes — wait ~3s for Performance metric poll.');
+      });
+
+      document.getElementById('btn-run-all').addEventListener('click', () => {
+        document.getElementById('btn-http-errors').click();
+        document.getElementById('btn-cors').click();
+        document.getElementById('btn-uncaught').click();
+        document.getElementById('btn-storm').click();
+        document.getElementById('btn-slow-burst').click();
+        document.getElementById('btn-trigger-longtask').click();
+        logStatus('Triggered full anomaly suite — inspect the right panel!');
+      });
+
+      // Automatically fire one subtle 404 check on initial load so users see live telemetry immediately
+      if (new URLSearchParams(window.location.search).get('autorun') === '1') {
+        setTimeout(() => document.getElementById('btn-run-all').click(), 350);
+      }
+    </script>
+  </body>
+</html>
