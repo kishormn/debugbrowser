@@ -81,7 +81,7 @@ export function buildHarJson(snapshot: TabTelemetrySnapshot): string {
     log: {
       version: '1.2',
       creator: {
-        name: 'DebugBrowser',
+        name: 'Sherlock',
         version: '0.2.0'
       },
       pages: [

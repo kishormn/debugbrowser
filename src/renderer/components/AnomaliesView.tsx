@@ -201,7 +201,7 @@ export const AnomaliesView: React.FC<AnomaliesViewProps> = ({
             <CheckCircle2 className="w-9 h-9 text-emerald-400/80 mb-2.5" />
             <p className="text-sm font-medium text-slate-200">No anomalies detected</p>
             <p className="text-xs text-slate-400 mt-1 max-w-[280px]">
-              DebugBrowser is actively monitoring Runtime, Network, Core Web Vitals, Regressions, Security, and Accessibility via CDP.
+              Sherlock is actively monitoring Runtime, Network, Core Web Vitals, Regressions, Security, and Accessibility via CDP.
             </p>
           </div>
         ) : (

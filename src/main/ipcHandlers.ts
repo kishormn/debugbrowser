@@ -93,8 +93,8 @@ export function registerIpcHandlers(tabManager: TabManager): void {
       };
 
       const result = await dialog.showSaveDialog({
-        title: `Export DebugBrowser ${format.toUpperCase()} Report`,
-        defaultPath: `debugbrowser-${format === 'har' ? 'network' : 'report'}-${Date.now()}.${ext}`,
+        title: `Export Sherlock ${format.toUpperCase()} Report`,
+        defaultPath: `sherlock-${format === 'har' ? 'network' : 'report'}-${Date.now()}.${ext}`,
         filters: [filterMap[format]]
       });
 

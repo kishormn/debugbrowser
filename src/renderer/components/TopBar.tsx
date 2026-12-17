@@ -73,6 +73,18 @@ export const TopBar: React.FC<TopBarProps> = ({
     <header className="flex flex-col bg-[#0d1320] border-b border-slate-800 shrink-0">
       {/* Row 1: Browser Tab Strip */}
       <div className="flex items-center gap-1 px-2 pt-1.5 h-9 border-b border-slate-800/70">
+        <div
+          className="flex items-center gap-1.5 pr-2 mr-1 border-r border-slate-800/90 shrink-0"
+          title="Sherlock Developer Browser"
+        >
+          <img
+            src="./favicon.png"
+            alt="Sherlock"
+            className="w-5 h-5 rounded-full ring-1 ring-amber-400/40"
+          />
+          <span className="text-xs font-bold tracking-tight text-amber-300/95">Sherlock</span>
+        </div>
+
         <div className="flex items-center gap-1 overflow-x-auto flex-1 min-w-0 scroller">
           {tabs.map((tab) => {
             const active = tab.id === activeTab?.id;

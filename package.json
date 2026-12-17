@@ -1,7 +1,8 @@
 {
-  "name": "debugbrowser",
-  "version": "0.1.0",
-  "description": "Chromium-based developer browser with an always-on right-hand intelligent diagnostics and deterministic anomaly detection panel",
+  "name": "sherlock",
+  "productName": "Sherlock",
+  "version": "0.2.0",
+  "description": "Sherlock — Chromium-based developer browser with an always-on right-hand intelligent diagnostics and deterministic anomaly detection panel",
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {

@@ -232,7 +232,7 @@ describe('Phase 2: HAR 1.2 export', () => {
 
     const har = JSON.parse(buildHarJson(engine.getSnapshot()));
     expect(har.log.version).toBe('1.2');
-    expect(har.log.creator.name).toBe('DebugBrowser');
+    expect(har.log.creator.name).toBe('Sherlock');
     expect(har.log.entries).toHaveLength(1);
     expect(har.log.entries[0].request.method).toBe('POST');
     expect(har.log.entries[0].request.queryString).toEqual([{ name: 'limit', value: '20' }]);

@@ -748,7 +748,7 @@ export class AnomalyEngine {
     const active = snap.anomalies.filter((a) => !a.dismissed && !muted.has(a.ruleId));
 
     const lines: string[] = [
-      `# DebugBrowser Diagnostic Report`,
+      `# Sherlock Diagnostic Report`,
       '',
       `- **URL:** ${snap.url || '(none)'}`,
       `- **Captured At:** ${new Date().toISOString()}`,

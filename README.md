@@ -1,10 +1,10 @@
-# DebugBrowser
+# Sherlock
 
 A Chromium-based developer web browser (built with **Electron**, **Chrome DevTools Protocol**, **React**, and **TypeScript**) that renders any live web page on the left while automatically opening an **intelligent diagnostics & anomaly detection panel** on the right by default.
 
 ## Key Features
 
-- **Always-On Right Diagnostics Panel:** Resizable split-pane view (`Ctrl/Cmd+Shift+I` to toggle) displaying live **Anomalies**, **Console**, **Network**, **Vitals**, **Rules/Settings**, and a one-click docked **Native Chromium DevTools** tab.
+- **Always-On Right Diagnostics Panel:** Resizable split-pane view (`Ctrl/Cmd+Shift+I` to toggle) displaying live **Anomalies**, **Console**, **Network**, **Vitals**, **Rules**, and a one-click docked **Native Chromium DevTools** tab.
 - **Deep CDP Telemetry + Isolated Page Observer:** Automatically attaches Chromium's `webContents.debugger` (`Runtime`, `Log`, `Network`, `Page`, `Performance`, `Debugger`, plus lazy `DOM`/`Overlay`) alongside an isolated-world observer for CLS, LCP, Long Tasks, broken images, and accessibility audits without mutating the target page's `window`.
 - **Deterministic Anomaly, Correlation & Regression Engine (23 Rules):**
   - **Runtime & Source Maps:** Uncaught exceptions, unhandled promise rejections, console error storm escalation (`≥ 5` errors in 2s), and automatic **Source Map v3** VLQ stack trace resolution with original source code snippets.
@@ -25,7 +25,7 @@ npm run dev
 
 ### Scripts
 
-- `npm run dev` — Launch DebugBrowser in development mode with hot reload
+- `npm run dev` — Launch Sherlock in development mode with hot reload
 - `npm run build` — Build Main, Preload, and Renderer production bundles
 - `npm start` — Run the production build via `electron-vite preview`
 - `npm run typecheck` — Run strict TypeScript checking across all targets

@@ -232,7 +232,7 @@ describe('AnomalyEngine deterministic detectors', () => {
     });
 
     const report = engine.formatMarkdownReport();
-    expect(report).toContain('# DebugBrowser Diagnostic Report');
+    expect(report).toContain('# Sherlock Diagnostic Report');
     expect(report).toContain('https://demo.example.com');
     expect(report).toContain('ReferenceError: foo is not defined');
     expect(report).toContain('Suggested Fix');

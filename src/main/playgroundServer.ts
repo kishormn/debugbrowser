@@ -86,6 +86,24 @@ export class PlaygroundServer {
         return;
       }
 
+      if (reqUrl.pathname === '/favicon.png') {
+        const buf = this.loadAsset('assets/favicon.png');
+        if (buf) {
+          res.writeHead(200, { 'Content-Type': 'image/png' });
+          res.end(buf);
+          return;
+        }
+      }
+
+      if (reqUrl.pathname === '/favicon.ico') {
+        const buf = this.loadAsset('assets/favicon.ico');
+        if (buf) {
+          res.writeHead(200, { 'Content-Type': 'image/x-icon' });
+          res.end(buf);
+          return;
+        }
+      }
+
       if (reqUrl.pathname === '/assets/minified-cart.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
         res.end(this.minifiedFixture.js);
@@ -160,16 +178,22 @@ export class PlaygroundServer {
     this.corsServer = null;
   }
 
-  private loadPlaygroundHtml(): string {
+  private loadAsset(relativePath: string): Buffer | null {
     const candidates = [
-      path.resolve(process.cwd(), 'fixtures/playground/index.html'),
-      path.resolve(__dirname, '../../fixtures/playground/index.html')
+      path.resolve(process.cwd(), relativePath),
+      path.resolve(__dirname, '../../', relativePath)
     ];
     for (const candidate of candidates) {
       if (fs.existsSync(candidate)) {
-        return fs.readFileSync(candidate, 'utf-8');
+        return fs.readFileSync(candidate);
       }
     }
-    return '<!doctype html><html lang="en"><head><title>DebugBrowser Playground</title></head><body><h1>Playground fixture not found</h1></body></html>';
+    return null;
+  }
+
+  private loadPlaygroundHtml(): string {
+    const buf = this.loadAsset('fixtures/playground/index.html');
+    if (buf) return buf.toString('utf-8');
+    return '<!doctype html><html lang="en"><head><title>Sherlock Playground</title></head><body><h1>Playground fixture not found</h1></body></html>';
   }
 }

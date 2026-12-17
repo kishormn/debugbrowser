@@ -1,4 +1,5 @@
-import { app, BaseWindow, Menu, WebContentsView } from 'electron';
+import { app, BaseWindow, Menu, nativeImage, WebContentsView } from 'electron';
+import fs from 'fs';
 import path from 'path';
 import { IPC_CHANNELS } from '../shared/channels';
 import { registerIpcHandlers } from './ipcHandlers';
@@ -12,6 +13,20 @@ const isSmokeTest = process.env.DEBUGBROWSER_SMOKE_TEST === '1';
 let mainWindow: BaseWindow | null = null;
 let playgroundServer: PlaygroundServer | null = null;
 let tabManager: TabManager | null = null;
+
+function resolveAppIcon(): Electron.NativeImage | undefined {
+  const candidates = [
+    path.resolve(process.cwd(), 'assets/sherlock-icon.png'),
+    path.resolve(__dirname, '../../assets/sherlock-icon.png')
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const icon = nativeImage.createFromPath(candidate);
+      if (!icon.isEmpty()) return icon;
+    }
+  }
+  return undefined;
+}
 
 function createAppMenu(shellView: WebContentsView): void {
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -60,6 +75,12 @@ function createAppMenu(shellView: WebContentsView): void {
 }
 
 async function createMainWindow(): Promise<void> {
+  app.setName('Sherlock');
+  const appIcon = resolveAppIcon();
+  if (appIcon && process.platform === 'darwin' && app.dock) {
+    app.dock.setIcon(appIcon);
+  }
+
   playgroundServer = new PlaygroundServer();
   const playgroundUrl = await playgroundServer.start();
 
@@ -76,7 +97,8 @@ async function createMainWindow(): Promise<void> {
     height: 900,
     minWidth: 960,
     minHeight: 600,
-    title: 'DebugBrowser',
+    title: 'Sherlock',
+    icon: appIcon,
     backgroundColor: '#090d16',
     show: true
   });
